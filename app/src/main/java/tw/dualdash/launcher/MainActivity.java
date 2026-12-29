@@ -15,6 +15,7 @@ import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.SeekBar;
@@ -24,12 +25,13 @@ import java.util.List;
 
 /** 桌面本體：上方左右兩屏，下方功能列。 */
 public class MainActivity extends Activity {
-    private static final float[][] RATIO = {{5, 5}, {6, 4}, {4, 6}};
+    private static final float[][] RATIO = {{5, 5}, {6, 4}, {7, 3}, {3, 7}, {4, 6}};
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable openPanes = this::openBoth;
     private final Runnable openRight = () -> openPane(1);
     private final FrameLayout[] slot = new FrameLayout[2];
+    private FrameLayout screen;
     private Ui ui;
     private Store store;
     private PaneState panes;
@@ -140,6 +142,23 @@ public class MainActivity extends Activity {
         Apps.start(this, Apps.intent(app), r);
     }
 
+    /** 把這一屏的 App 放大到整個畫面（保留車機狀態列）；按 Home 鍵回到雙屏 */
+    private void openFull(int i) {
+        String app = panes.now[i];
+        if (Apps.label(this, app) == null) return;
+        handler.removeCallbacks(openPanes);
+        handler.removeCallbacks(openRight);
+        Rect r = null;
+        if (windows()) {
+            int[] at = new int[2];
+            screen.getLocationOnScreen(at);
+            r = new Rect(at[0] + screen.getPaddingLeft(), at[1] + screen.getPaddingTop(),
+                    at[0] + screen.getWidth() - screen.getPaddingRight(),
+                    at[1] + screen.getHeight() - screen.getPaddingBottom());
+        }
+        Apps.start(this, Apps.intent(app), r);
+    }
+
     /** 長按：該格變成「移除」，再點一次才真的移除，避免行車顛簸誤刪 */
     private void askRemove(String list, String app) {
         removing = list + "|" + app;
@@ -227,6 +246,7 @@ public class MainActivity extends Activity {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         FrameLayout frame = new FrameLayout(this);
+        screen = frame;
         frame.setFitsSystemWindows(true); // 避開車機原廠的狀態列與導覽列
         FrameLayout.LayoutParams fill = new FrameLayout.LayoutParams(-1, -1);
         fill.setMargins(ui.px(12), ui.px(8), ui.px(12), ui.px(12));
@@ -272,7 +292,10 @@ public class MainActivity extends Activity {
 
     /** 每屏上方的快選列。放在視窗外面，才不會被 App 蓋住 */
     private View tabs(int i) {
+        LinearLayout row = new LinearLayout(this);
         LinearLayout v = new LinearLayout(this);
+        float[] ratio = RATIO[store.getInt("ratio") % RATIO.length];
+        boolean narrow = ratio[i] < 4; // 窄的那一屏只顯示圖示
         String key = "tabs" + i, now = panes.now[i];
         List<String> apps = store.list(key);
         int saved = 0;
@@ -290,7 +313,7 @@ public class MainActivity extends Activity {
             ImageView icon = new ImageView(this);
             icon.setImageDrawable(remove ? getDrawable(R.drawable.ic_remove) : Apps.icon(this, app));
             b.addView(icon, ui.lp(38, 38));
-            if (active || remove) {
+            if (remove || (active && !narrow)) {
                 TextView label = ui.text(remove ? "移除" : name, 21, Ui.TEXT);
                 label.setSingleLine(true);
                 label.setMaxWidth(ui.px(150));
@@ -314,7 +337,16 @@ public class MainActivity extends Activity {
             add.setOnClickListener(x -> pick("pane" + i));
             v.addView(add, ui.lp(56, 56));
         }
-        return v;
+        HorizontalScrollView scroll = new HorizontalScrollView(this);
+        scroll.setHorizontalScrollBarEnabled(false);
+        scroll.addView(v);
+        row.addView(scroll, new LinearLayout.LayoutParams(0, -1, 1));
+        View full = ui.iconButton(R.drawable.ic_full, i == 0 ? "左屏 App 全螢幕" : "右屏 App 全螢幕", 56, 56);
+        full.setOnClickListener(x -> openFull(i));
+        LinearLayout.LayoutParams f = ui.lp(56, 56);
+        f.leftMargin = ui.px(6);
+        row.addView(full, f);
+        return row;
     }
 
     private View middle(float[] ratio) {
@@ -336,6 +368,12 @@ public class MainActivity extends Activity {
             store.setInt("ratio", (store.getInt("ratio") + 1) % RATIO.length);
             render();
             reopen(100);
+        });
+        size.setOnLongClickListener(x -> {
+            store.setInt("ratio", 0);
+            render();
+            reopen(100);
+            return true;
         });
         View settings = ui.iconButton(R.drawable.ic_settings, "桌面設定", 48, 64);
         settings.setOnClickListener(x -> pick("settings"));
