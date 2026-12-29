@@ -492,8 +492,12 @@ public class MainActivity extends Activity {
     /** 建立固定不動的外框；左右兩屏建立後就不再重建，換 App 時才不會閃 */
     private void build() {
         builtEmbed = embedded();
-        if (builtEmbed) embed.start(paneDpi());
-        else embed.stop();
+        if (builtEmbed) {
+            edge.hide();
+            embed.start(paneDpi());
+        } else {
+            embed.stop();
+        }
         shown[0] = shown[1] = null;
         root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -532,7 +536,7 @@ public class MainActivity extends Activity {
             TextureView v = embed.view(i);
             v.setOnTouchListener((x, e) -> {
                 // 還沒連上或還沒選 App：讓下面的提示可以點
-                if (embed.display(i) < 0 || Apps.label(this, panes.now[i]) == null) return false;
+                if (embed.display(i) < 0 || panes.now[i] == null) return false;
                 lastPane = i;
                 embed.touch(i, e);
                 return true;
