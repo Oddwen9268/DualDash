@@ -1,6 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">雙屏桌面</string>
     <color name="ground">#0B0E11</color>
     <style name="Dash" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">@color/ground</item>

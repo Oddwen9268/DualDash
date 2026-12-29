@@ -1,4 +1,4 @@
-# 雙屏桌面（DualDash）v0.4
+# 雙屏桌面（DualDash）v0.5
 
 方易通 UIS7870／Android 13 車機用的桌面。上方左右兩屏各放一個真正的 App，下方是自訂功能列。
 不需要 root，也不含第三方函式庫。**尚未在實機測試，請停車後再安裝與測試。**
@@ -8,7 +8,7 @@
 1. 在 GitHub 建立一個私人 repository。
 2. 解壓縮後，把資料夾**裡面**的所有檔案拖進網頁上傳，要包含 `.github` 資料夾。
 3. 到 **Actions**，等「編譯 APK」出現綠色勾勾。
-4. 點進去，下載最下方的 `DualDash-apk`，解壓縮後得到 `app-debug.apk`。
+4. 點進去，下載最下方的 `DualDash-theme`（主題版）或 `DualDash-std`（一般版），解壓縮後就是 APK。
 
 也可以用 Android Studio 直接開啟專案編譯。
 
@@ -26,7 +26,13 @@
 4. 打開「雙屏桌面」→ 中間的設定鈕 → 設為預設桌面。沒設為預設時，碰功能列可能會讓桌面蓋住 App。
    系統不讓你選時，可改用 ADB：
 
-       adb shell cmd package set-home-activity tw.dualdash.launcher/.MainActivity
+       adb shell cmd package set-home-activity com.android.launcher88/.Launcher   # 主題版
+       adb shell cmd package set-home-activity tw.dualdash.launcher/.Launcher     # 一般版
+
+### 主題版
+
+套件名是 `com.android.launcher88`，比照方易通主題的命名，讓「工廠設定 → 主屏幕應用選擇」有機會列出它。
+清單由各家韌體決定，不保證會出現；沒出現時仍可照上面的方法設為預設桌面。功能和一般版完全相同，兩個只要裝一個。
 
 ## 3. 使用
 
@@ -42,7 +48,7 @@
 ## 4. 還原
 
 - 設定 →「開啟其他桌面」可回到原廠桌面，再到系統設定改回預設。
-- 或直接解除安裝：`adb uninstall tw.dualdash.launcher`
+- 或直接解除安裝：`adb uninstall com.android.launcher88`（主題版）、`adb uninstall tw.dualdash.launcher`（一般版）
 - **不要停用或移除原廠桌面。**
 
 ## 5. 實測清單

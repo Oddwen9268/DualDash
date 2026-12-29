@@ -72,7 +72,7 @@ public class PanelActivity extends Activity {
 
     /** 回到桌面，桌面會重新載入設定並開啟兩屏 */
     private void back() {
-        startActivity(new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        startActivity(StartActivity.home(this));
         finish();
     }
 

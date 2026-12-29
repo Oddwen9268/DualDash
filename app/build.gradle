@@ -4,11 +4,10 @@ android {
     namespace 'tw.dualdash.launcher'
     compileSdk 34
     defaultConfig {
-        applicationId 'tw.dualdash.launcher'
         minSdk 29
         targetSdk 33
-        versionCode 4
-        versionName '0.4'
+        versionCode 5
+        versionName '0.5'
     }
     signingConfigs {
         // 固定的測試金鑰：每次編譯簽章相同，才能直接覆蓋更新
@@ -17,6 +16,21 @@ android {
             storePassword 'android'
             keyAlias 'dualdash'
             keyPassword 'android'
+        }
+    }
+    flavorDimensions = ['kind']
+    productFlavors {
+        // 一般版：用 Android 的「預設桌面」設定切換
+        std {
+            dimension 'kind'
+            applicationId 'tw.dualdash.launcher'
+            manifestPlaceholders = [appName: '雙屏桌面']
+        }
+        // 主題版：套件名比照方易通主題的命名，讓原廠選單有機會列出它
+        theme {
+            dimension 'kind'
+            applicationId 'com.android.launcher88'
+            manifestPlaceholders = [appName: '雙屏主題']
         }
     }
     compileOptions {
