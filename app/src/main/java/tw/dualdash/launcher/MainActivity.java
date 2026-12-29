@@ -11,15 +11,16 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
+import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.SeekBar;
-import android.widget.TextClock;
 import android.widget.TextView;
 import android.widget.Toast;
+import java.util.List;
 
 /** 桌面本體：上方左右兩屏，下方功能列。 */
 public class MainActivity extends Activity {
@@ -27,16 +28,18 @@ public class MainActivity extends Activity {
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable openPanes = this::openBoth;
+    private final Runnable openRight = () -> openPane(1);
     private final FrameLayout[] slot = new FrameLayout[2];
     private Ui ui;
     private Store store;
     private PaneState panes;
     private AudioManager audio;
+    private SyuSound syu;
     private SeekBar volume, brightness;
     private TextView volumeText, brightnessText;
     private ImageView volumeIcon;
     private int lastVolume = 8;
-    /** 長按後等待確認移除的 App；沒有時為 null */
+    /** 長按後等待確認移除的項目（清單|App）；沒有時為 null */
     private String removing;
     private final Runnable cancelRemove = () -> {
         removing = null;
@@ -56,7 +59,10 @@ public class MainActivity extends Activity {
         ui = new Ui(this);
         store = new Store(this);
         audio = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+        syu = new SyuSound(getApplicationContext(), handler, this::showLevels);
+        syu.connect();
         store.firstRun(Apps.list(this, Intent.CATEGORY_LAUNCHER));
+        store.fillTabs();
         getContentResolver().registerContentObserver(Settings.System.CONTENT_URI, true, systemChange);
         render();
         reopen(1500); // 開機時稍等系統就緒
@@ -80,6 +86,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        syu.close();
         handler.removeCallbacksAndMessages(null);
         getContentResolver().unregisterContentObserver(systemChange);
         super.onDestroy();
@@ -102,6 +109,7 @@ public class MainActivity extends Activity {
 
     private void reopen(long delay) {
         handler.removeCallbacks(openPanes);
+        handler.removeCallbacks(openRight);
         if (windows()) handler.postDelayed(openPanes, delay);
     }
 
@@ -114,7 +122,9 @@ public class MainActivity extends Activity {
             return;
         }
         openPane(0);
-        openPane(1);
+        // 兩個 App 同時啟動時，第二個可能不會出現，所以錯開
+        handler.removeCallbacks(openRight);
+        handler.postDelayed(openRight, 900);
     }
 
     private void openPane(int i) {
@@ -131,21 +141,39 @@ public class MainActivity extends Activity {
     }
 
     /** 長按：該格變成「移除」，再點一次才真的移除，避免行車顛簸誤刪 */
-    private void askRemove(String app) {
-        removing = app;
+    private void askRemove(String list, String app) {
+        removing = list + "|" + app;
         render();
         handler.removeCallbacks(cancelRemove);
         handler.postDelayed(cancelRemove, 4000);
     }
 
-    private void tapDock(String app) {
-        if (removing != null) {
-            handler.removeCallbacks(cancelRemove);
-            if (removing.equals(app)) store.removeDock(app); // 只從功能列移除，不會解除安裝
-            removing = null;
+    /** 有格子正等待移除時，這次點擊只用來確認或取消 */
+    private boolean handledRemove(String list, String app) {
+        if (removing == null) return false;
+        handler.removeCallbacks(cancelRemove);
+        if (removing.equals(list + "|" + app)) store.remove(list, app); // 不會解除安裝
+        removing = null;
+        render();
+        return true;
+    }
+
+    /** 點每屏上方的快選：直接在那一屏換 App */
+    private void tapTab(int i, String app) {
+        if (handledRemove("tabs" + i, app)) return;
+        String left = panes.now[0], right = panes.now[1];
+        panes.put(i, app);
+        if (!windows() && mode() != Store.MODE_SPLIT) { // 單一全螢幕，或自由視窗還沒啟用
+            store.save(panes);
             render();
+            Apps.start(this, Apps.intent(app), null);
             return;
         }
+        show(left, right);
+    }
+
+    private void tapDock(String app) {
+        if (handledRemove("dock", app)) return;
         String left = panes.now[0], right = panes.now[1];
         if (mode() == Store.MODE_WINDOW && !windows()) {
             // 自由視窗還沒啟用：先以全螢幕開啟，不讓按鈕失效
@@ -157,17 +185,18 @@ public class MainActivity extends Activity {
             return;
         }
         panes.tap(app, store.side(app));
+        show(left, right);
+    }
+
+    /** 儲存並開啟有變動的那一屏；left、right 是變動前的 App */
+    private void show(String left, String right) {
         store.save(panes);
         boolean l = changed(left, panes.now[0]), r = changed(right, panes.now[1]);
         render();
         // 等新版面排好，才量得到視窗範圍
         handler.postDelayed(() -> {
-            if (mode() == Store.MODE_SPLIT) {
-                openBoth();
-                return;
-            }
-            if (l || !r) openPane(0);
-            if (r || !l) openPane(1);
+            if (l == r || mode() == Store.MODE_SPLIT) openBoth();
+            else openPane(l ? 0 : 1);
         }, 100);
     }
 
@@ -222,29 +251,9 @@ public class MainActivity extends Activity {
         v.setOrientation(LinearLayout.VERTICAL);
         String name = Apps.label(this, panes.now[i]);
 
-        TextView title = ui.text((name == null ? "選擇 App" : name) + "  ▾", 22, Ui.TEXT);
-        title.setSingleLine(true);
-        title.setBackground(ui.tap(Ui.PANEL, 14));
-        title.setPadding(ui.px(20), 0, ui.px(20), 0);
-        title.setContentDescription((i == 0 ? "更換左屏 App，目前 " : "更換右屏 App，目前 ") + name);
-        title.setOnClickListener(x -> pick("pane" + i));
-        LinearLayout head = new LinearLayout(this);
-        head.setGravity(Gravity.CENTER_VERTICAL);
-        head.addView(title, ui.lp(-2, 48));
-        if (i == 1) { // 時間放在右屏上方最右邊
-            head.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
-            TextClock clock = new TextClock(this);
-            clock.setFormat12Hour("H:mm");
-            clock.setFormat24Hour("H:mm");
-            clock.setTextColor(Ui.TEXT);
-            clock.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, ui.px(34));
-            clock.setSingleLine(true);
-            clock.setPadding(0, 0, ui.px(12), 0);
-            head.addView(clock, ui.lp(-2, -2));
-        }
-        LinearLayout.LayoutParams t = ui.lp(-1, 48);
+        LinearLayout.LayoutParams t = ui.lp(-1, 56);
         t.bottomMargin = ui.px(8);
-        v.addView(head, t);
+        v.addView(tabs(i), t);
 
         FrameLayout body = new FrameLayout(this);
         body.setBackground(ui.tap(Ui.PANEL, 22));
@@ -258,6 +267,53 @@ public class MainActivity extends Activity {
         });
         slot[i] = body;
         v.addView(body, new LinearLayout.LayoutParams(-1, 0, 1));
+        return v;
+    }
+
+    /** 每屏上方的快選列。放在視窗外面，才不會被 App 蓋住 */
+    private View tabs(int i) {
+        LinearLayout v = new LinearLayout(this);
+        String key = "tabs" + i, now = panes.now[i];
+        List<String> apps = store.list(key);
+        int saved = 0;
+        for (String app : apps) if (Apps.label(this, app) != null) saved++;
+        if (now != null && !apps.contains(now)) apps.add(0, now); // 從功能列開的 App 也顯示名稱
+        for (String app : apps) {
+            String name = Apps.label(this, app);
+            if (name == null) continue;
+            boolean active = app.equals(now), remove = (key + "|" + app).equals(removing);
+            LinearLayout b = new LinearLayout(this);
+            b.setGravity(Gravity.CENTER);
+            b.setPadding(ui.px(10), 0, ui.px(10), 0);
+            b.setBackground(ui.tap(remove ? Ui.DANGER : active ? Ui.ACTIVE : Ui.PANEL, 14));
+            b.setContentDescription(remove ? "移除 " + name : name);
+            ImageView icon = new ImageView(this);
+            icon.setImageDrawable(remove ? getDrawable(R.drawable.ic_remove) : Apps.icon(this, app));
+            b.addView(icon, ui.lp(38, 38));
+            if (active || remove) {
+                TextView label = ui.text(remove ? "移除" : name, 21, Ui.TEXT);
+                label.setSingleLine(true);
+                label.setMaxWidth(ui.px(150));
+                label.setEllipsize(TextUtils.TruncateAt.END);
+                label.setPadding(ui.px(10), 0, ui.px(4), 0);
+                b.addView(label);
+            }
+            b.setOnClickListener(x -> tapTab(i, app));
+            if (store.list(key).contains(app)) {
+                b.setOnLongClickListener(x -> {
+                    askRemove(key, app);
+                    return true;
+                });
+            }
+            LinearLayout.LayoutParams p = ui.lp(-2, 56);
+            p.rightMargin = ui.px(6);
+            v.addView(b, p);
+        }
+        if (saved < Store.TABS_MAX) {
+            View add = ui.iconButton(R.drawable.ic_add, i == 0 ? "新增左屏 App" : "新增右屏 App", 56, 56);
+            add.setOnClickListener(x -> pick("pane" + i));
+            v.addView(add, ui.lp(56, 56));
+        }
         return v;
     }
 
@@ -300,16 +356,16 @@ public class MainActivity extends Activity {
 
         dockButton(v, getDrawable(R.drawable.ic_grid), "主畫面", Ui.PANEL, () -> pick("open"), () -> pick("open"));
         int count = 0;
-        for (String app : store.dock()) {
+        for (String app : store.list("dock")) {
             String name = Apps.label(this, app);
             if (name == null) continue; // 已解除安裝，或開機時儲存空間還沒就緒
             count++;
             boolean active = app.equals(panes.now[0]) || app.equals(panes.now[1]);
-            if (app.equals(removing)) {
+            if (("dock|" + app).equals(removing)) {
                 dockButton(v, getDrawable(R.drawable.ic_remove), "移除", Ui.DANGER, () -> tapDock(app), () -> {});
             } else {
                 dockButton(v, Apps.icon(this, app), name, active ? Ui.ACTIVE : Ui.PANEL,
-                        () -> tapDock(app), () -> askRemove(app));
+                        () -> tapDock(app), () -> askRemove("dock", app));
             }
         }
         if (count < Store.DOCK_MAX) {
@@ -319,6 +375,10 @@ public class MainActivity extends Activity {
 
         volumeIcon = ui.iconButton(R.drawable.ic_volume, "靜音", 56, 56);
         volumeIcon.setOnClickListener(x -> {
+            if (syu.ready()) {
+                syu.toggleMute();
+                return;
+            }
             int now = audio.getStreamVolume(AudioManager.STREAM_MUSIC);
             if (now > 0) lastVolume = now;
             setVolume(now > 0 ? 0 : lastVolume);
@@ -385,6 +445,10 @@ public class MainActivity extends Activity {
     // ---------- 音量與亮度 ----------
 
     private void setVolume(int value) {
+        if (syu.ready()) {
+            syu.set(value);
+            return;
+        }
         try {
             audio.setStreamVolume(AudioManager.STREAM_MUSIC, value, 0);
         } catch (SecurityException e) {
@@ -411,7 +475,9 @@ public class MainActivity extends Activity {
 
     private void showLevels() {
         if (volume == null || brightness == null) return;
-        int v = audio.getStreamVolume(AudioManager.STREAM_MUSIC);
+        boolean car = syu.ready();
+        int v = car ? syu.level() : audio.getStreamVolume(AudioManager.STREAM_MUSIC);
+        volume.setMax(car ? SyuSound.MAX : audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC));
         if (!volume.isPressed()) volume.setProgress(v);
         volumeText.setText(String.valueOf(v));
         volumeIcon.setImageResource(v == 0 ? R.drawable.ic_mute : R.drawable.ic_volume);

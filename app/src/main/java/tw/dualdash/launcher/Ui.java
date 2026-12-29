@@ -3,10 +3,10 @@ package tw.dualdash.launcher;
 import android.content.Context;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
-import android.graphics.Point;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
+import android.text.TextUtils;
 import android.util.DisplayMetrics;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -83,8 +83,9 @@ final class Ui {
         v.addView(i, lp(iconSize, iconSize));
         TextView t = text(label, textSize, TEXT);
         t.setSingleLine(true);
+        t.setEllipsize(TextUtils.TruncateAt.END);
         t.setPadding(px(4), px(6), px(4), 0);
-        v.addView(t, lp(-1, -2));
+        v.addView(t, lp(-2, -2));
         v.setContentDescription(label);
         return v;
     }

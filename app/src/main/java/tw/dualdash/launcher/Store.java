@@ -9,6 +9,8 @@ import java.util.List;
 final class Store {
     /** 功能列最多放幾個 App；再多會擠壓音量與亮度滑桿 */
     static final int DOCK_MAX = 6;
+    /** 每屏上方的快選最多幾個 */
+    static final int TABS_MAX = 5;
     static final int MODE_WINDOW = 0, MODE_SPLIT = 1, MODE_FULL = 2;
 
     private final SharedPreferences p;
@@ -43,24 +45,41 @@ final class Store {
         p.edit().putString("pane0", s.now[0]).putString("pane1", s.now[1]).apply();
     }
 
-    /** 功能列上的 App，依加入順序 */
-    List<String> dock() {
+    /** App 清單，依加入順序。key：dock 功能列、tabs0 左屏快選、tabs1 右屏快選 */
+    List<String> list(String key) {
         List<String> out = new ArrayList<>();
-        for (String id : p.getString("dock", "").split("\n")) if (!id.isEmpty()) out.add(id);
+        for (String id : p.getString(key, "").split("\n")) if (!id.isEmpty()) out.add(id);
         return out;
     }
 
-    void addDock(String app, int side) {
-        List<String> d = dock();
+    void add(String key, String app) {
+        List<String> d = list(key);
         if (app == null || d.contains(app)) return;
         d.add(app);
-        p.edit().putString("dock", String.join("\n", d)).putInt("side:" + app, side).apply();
+        set(key, String.join("\n", d));
     }
 
-    void removeDock(String app) {
-        List<String> d = dock();
+    void remove(String key, String app) {
+        List<String> d = list(key);
         d.remove(app);
-        p.edit().putString("dock", String.join("\n", d)).remove("side:" + app).apply();
+        set(key, String.join("\n", d));
+    }
+
+    void addDock(String app, int side) {
+        if (app == null) return;
+        add("dock", app);
+        setInt("side:" + app, side);
+    }
+
+    /** 第一次有快選列時（含從舊版更新），用預設 App 和功能列的 App 填入 */
+    void fillTabs() {
+        for (int i = 0; i < 2; i++) {
+            String key = "tabs" + i;
+            if (p.contains(key)) continue;
+            set(key, "");
+            add(key, get("home" + i));
+            for (String app : list("dock")) if (side(app) == i && list(key).size() < TABS_MAX) add(key, app);
+        }
     }
 
     /** 這個 App 預設開在哪一屏：0 左、1 右 */
@@ -74,6 +93,7 @@ final class Store {
             PaneState s = panes();
             s.put(key.charAt(4) - '0', app);
             save(s);
+            add("tabs" + key.charAt(4), app);
         } else {
             set(key, app);
         }

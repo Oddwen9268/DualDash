@@ -10,6 +10,7 @@ import android.graphics.Rect;
 import android.graphics.drawable.Drawable;
 import android.os.Bundle;
 import android.provider.Settings;
+import android.view.Display;
 import android.widget.Toast;
 import java.text.Collator;
 import java.util.ArrayList;
@@ -84,6 +85,8 @@ final class Apps {
     /** bounds 為 null 時全螢幕開啟，否則以該範圍的自由視窗開啟。 */
     static boolean start(Context c, Intent i, Rect bounds) {
         ActivityOptions o = ActivityOptions.makeBasic();
+        // 若 App 正被其他桌面的內嵌視窗佔用，要求移回主螢幕
+        o.setLaunchDisplayId(Display.DEFAULT_DISPLAY);
         if (bounds != null) o.setLaunchBounds(bounds);
         Bundle b = o.toBundle();
         if (b == null) b = new Bundle();

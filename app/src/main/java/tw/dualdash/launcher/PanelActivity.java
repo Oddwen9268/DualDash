@@ -80,8 +80,8 @@ public class PanelActivity extends Activity {
 
     private String pickTitle() {
         switch (key) {
-            case "pane0": return "選擇左屏的 App";
-            case "pane1": return "選擇右屏的 App";
+            case "pane0": return "新增左屏 App";
+            case "pane1": return "新增右屏 App";
             case "home0": return "左屏預設 App";
             case "home1": return "右屏預設 App";
             case "eq": return "選擇音效調整 App";
@@ -94,7 +94,7 @@ public class PanelActivity extends Activity {
         List<Apps.Entry> apps = Apps.list(this, Intent.CATEGORY_LAUNCHER);
         LinearLayout v = page(pickTitle());
         if (key.equals("dock")) {
-            List<String> used = store.dock();
+            List<String> used = store.list("dock");
             apps.removeIf(e -> used.contains(e.id)); // 已在功能列上的不重複列出
             v.addView(sideChooser(), ui.lp(-1, 84));
         }
@@ -200,6 +200,7 @@ public class PanelActivity extends Activity {
         TextView info = ui.text("車機資訊\n解析度 " + m.widthPixels + " × " + m.heightPixels + "，" + m.densityDpi + " dpi"
                 + "\nAndroid " + Build.VERSION.RELEASE + "，型號 " + Build.MODEL
                 + "\n韌體 " + Build.DISPLAY
+                + "\n方易通音量 " + (SyuSound.reported < 0 ? "未連線，使用 Android 音量" : SyuSound.reported + " / " + SyuSound.MAX)
                 + "\n內建音效 " + (Apps.equalizer(this, null) == null ? "找不到" : "找到"), 22, Ui.MUTED);
         info.setGravity(Gravity.START);
         info.setPadding(0, ui.px(20), 0, 0);
