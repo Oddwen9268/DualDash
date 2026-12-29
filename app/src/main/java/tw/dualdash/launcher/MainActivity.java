@@ -1,6 +1,8 @@
 package tw.dualdash.launcher;
 
 import android.app.Activity;
+import android.app.ActivityManager;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.database.ContentObserver;
@@ -21,7 +23,11 @@ import android.widget.LinearLayout;
 import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 /** 桌面本體：上方左右兩屏，下方功能列。 */
 public class MainActivity extends Activity {
@@ -31,6 +37,11 @@ public class MainActivity extends Activity {
     private final Runnable openPanes = this::openBoth;
     private final Runnable openRight = () -> openPane(1);
     private final FrameLayout[] slot = new FrameLayout[2];
+    /** 各 App 上次被放在哪個範圍 */
+    private final Map<String, Rect> placed = new HashMap<>();
+    /** 剛被換掉、等著關閉的 App */
+    private final Set<String> closing = new HashSet<>();
+    private final Runnable closeReplaced = this::closeReplaced;
     private FrameLayout screen;
     private Ui ui;
     private Store store;
@@ -77,7 +88,7 @@ public class MainActivity extends Activity {
         handler.removeCallbacks(cancelRemove);
         removing = null;
         render();
-        reopen(200);
+        reopen(closing.isEmpty() ? 200 : 450);
     }
 
     @Override
@@ -123,10 +134,15 @@ public class MainActivity extends Activity {
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK));
             return;
         }
+        closeReplaced();
         openPane(0);
         // 兩個 App 同時啟動時，第二個可能不會出現，所以錯開
         handler.removeCallbacks(openRight);
-        handler.postDelayed(openRight, 900);
+        handler.postDelayed(openRight, 400);
+        if (!closing.isEmpty()) { // 有些 App 停得比較慢，稍後再關一次
+            handler.removeCallbacks(closeReplaced);
+            handler.postDelayed(closeReplaced, 3000);
+        }
     }
 
     private void openPane(int i) {
@@ -139,7 +155,17 @@ public class MainActivity extends Activity {
             r = new Rect(at[0], at[1], at[0] + slot[i].getWidth(), at[1] + slot[i].getHeight());
             if (r.isEmpty()) return;
         }
-        Apps.start(this, Apps.intent(app), r);
+        place(app, r, r != null && !r.equals(placed.get(app)));
+    }
+
+    /**
+     * 把 App 放到指定範圍。已開著的 App 只會被叫到前面，不會套用新的大小，
+     * 所以範圍改變時要讓它重新載入（reload）才會貼齊框架。
+     */
+    private void place(String app, Rect r, boolean reload) {
+        Intent i = Apps.intent(app);
+        if (reload) i.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK);
+        if (Apps.start(this, i, r)) placed.put(app, r);
     }
 
     /** 把這一屏的 App 放大到整個畫面（保留車機狀態列）；按 Home 鍵回到雙屏 */
@@ -156,7 +182,7 @@ public class MainActivity extends Activity {
                     at[0] + screen.getWidth() - screen.getPaddingRight(),
                     at[1] + screen.getHeight() - screen.getPaddingBottom());
         }
-        Apps.start(this, Apps.intent(app), r);
+        place(app, r, r != null);
     }
 
     /** 長按：該格變成「移除」，再點一次才真的移除，避免行車顛簸誤刪 */
@@ -181,6 +207,11 @@ public class MainActivity extends Activity {
     private void tapTab(int i, String app) {
         if (handledRemove("tabs" + i, app)) return;
         String left = panes.now[0], right = panes.now[1];
+        if (app.equals(panes.now[i]) && windows()) { // 點目前的 App：重新貼齊框架
+            placed.remove(app);
+            openPane(i);
+            return;
+        }
         panes.put(i, app);
         if (!windows() && mode() != Store.MODE_SPLIT) { // 單一全螢幕，或自由視窗還沒啟用
             store.save(panes);
@@ -211,12 +242,37 @@ public class MainActivity extends Activity {
     private void show(String left, String right) {
         store.save(panes);
         boolean l = changed(left, panes.now[0]), r = changed(right, panes.now[1]);
+        if (windows() && store.getInt("keepOld") == 0) {
+            closing.clear();
+            if (gone(left)) closing.add(left);
+            if (gone(right)) closing.add(right);
+            if (!closing.isEmpty()) {
+                // 被蓋住的自由視窗仍會持續運算。先讓桌面回到最上層，舊 App 才會停下來，
+                // 接著 onNewIntent 會關掉它，再重新開啟左右兩屏
+                startActivity(StartActivity.home(this));
+                return;
+            }
+        }
         render();
         // 等新版面排好，才量得到視窗範圍
         handler.postDelayed(() -> {
             if (l == r || mode() == Store.MODE_SPLIT) openBoth();
             else openPane(l ? 0 : 1);
         }, 100);
+    }
+
+    private boolean gone(String app) {
+        return app != null && !app.equals(panes.now[0]) && !app.equals(panes.now[1]);
+    }
+
+    /** 只會關掉已停在背景的程序；正在播音樂或導航中的 App 系統不會關 */
+    private void closeReplaced() {
+        ActivityManager am = (ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
+        for (String app : closing) {
+            placed.remove(app);
+            ComponentName c = ComponentName.unflattenFromString(app);
+            if (c != null && gone(app)) am.killBackgroundProcesses(c.getPackageName());
+        }
     }
 
     private static boolean changed(String a, String b) {
@@ -252,29 +308,33 @@ public class MainActivity extends Activity {
         fill.setMargins(ui.px(12), ui.px(8), ui.px(12), ui.px(12));
         frame.addView(root, fill);
 
-        LinearLayout top = new LinearLayout(this);
+        // 系統在自由視窗外圍 30dp 內會攔截觸控（用來拖拉大小），按鈕都要離開這個範圍
+        int guard = Math.max(ui.px(12), (int) Math.ceil(getResources().getDisplayMetrics().density * 30) + 4);
+
         float[] ratio = RATIO[store.getInt("ratio") % RATIO.length];
+        LinearLayout bar = new LinearLayout(this);
+        bar.addView(tabs(0), new LinearLayout.LayoutParams(0, -1, 1));
+        bar.addView(tools(ratio), ui.lp(-2, -1));
+        bar.addView(tabs(1), new LinearLayout.LayoutParams(0, -1, 1));
+        root.addView(bar, ui.lp(-1, 56));
+
+        LinearLayout top = new LinearLayout(this);
         top.addView(paneView(0), new LinearLayout.LayoutParams(0, -1, ratio[0]));
-        top.addView(middle(ratio), ui.lp(56, -1));
+        top.addView(new View(this), ui.lp(12, -1));
         top.addView(paneView(1), new LinearLayout.LayoutParams(0, -1, ratio[1]));
-        root.addView(top, new LinearLayout.LayoutParams(-1, 0, 1));
+        LinearLayout.LayoutParams t = new LinearLayout.LayoutParams(-1, 0, 1);
+        t.topMargin = guard;
+        root.addView(top, t);
 
         LinearLayout.LayoutParams d = ui.lp(-1, 116);
-        d.topMargin = ui.px(12);
+        d.topMargin = guard;
         root.addView(dock(), d);
         setContentView(frame);
         showLevels();
     }
 
     private View paneView(int i) {
-        LinearLayout v = new LinearLayout(this);
-        v.setOrientation(LinearLayout.VERTICAL);
         String name = Apps.label(this, panes.now[i]);
-
-        LinearLayout.LayoutParams t = ui.lp(-1, 56);
-        t.bottomMargin = ui.px(8);
-        v.addView(tabs(i), t);
-
         FrameLayout body = new FrameLayout(this);
         body.setBackground(ui.tap(Ui.PANEL, 22));
         LinearLayout hint = ui.tile(name == null ? getDrawable(R.drawable.ic_add) : Apps.icon(this, panes.now[i]),
@@ -286,16 +346,13 @@ public class MainActivity extends Activity {
             else openPane(i);
         });
         slot[i] = body;
-        v.addView(body, new LinearLayout.LayoutParams(-1, 0, 1));
-        return v;
+        return body;
     }
 
     /** 每屏上方的快選列。放在視窗外面，才不會被 App 蓋住 */
     private View tabs(int i) {
         LinearLayout row = new LinearLayout(this);
         LinearLayout v = new LinearLayout(this);
-        float[] ratio = RATIO[store.getInt("ratio") % RATIO.length];
-        boolean narrow = ratio[i] < 4; // 窄的那一屏只顯示圖示
         String key = "tabs" + i, now = panes.now[i];
         List<String> apps = store.list(key);
         int saved = 0;
@@ -313,7 +370,7 @@ public class MainActivity extends Activity {
             ImageView icon = new ImageView(this);
             icon.setImageDrawable(remove ? getDrawable(R.drawable.ic_remove) : Apps.icon(this, app));
             b.addView(icon, ui.lp(38, 38));
-            if (remove || (active && !narrow)) {
+            if (active || remove) {
                 TextView label = ui.text(remove ? "移除" : name, 21, Ui.TEXT);
                 label.setSingleLine(true);
                 label.setMaxWidth(ui.px(150));
@@ -349,19 +406,19 @@ public class MainActivity extends Activity {
         return row;
     }
 
-    private View middle(float[] ratio) {
+    /** 上方中間：左右對調、比例、設定 */
+    private View tools(float[] ratio) {
         LinearLayout v = new LinearLayout(this);
-        v.setOrientation(LinearLayout.VERTICAL);
-        v.setGravity(Gravity.CENTER);
+        v.setPadding(ui.px(14), 0, ui.px(20), 0);
 
-        View swap = ui.iconButton(R.drawable.ic_swap, "左右對調", 48, 64);
+        View swap = ui.iconButton(R.drawable.ic_swap, "左右對調", 64, 56);
         swap.setOnClickListener(x -> {
             panes.swap();
             store.save(panes);
             render();
             reopen(100);
         });
-        TextView size = ui.text((int) ratio[0] + ":" + (int) ratio[1], 18, Ui.TEXT);
+        TextView size = ui.text((int) ratio[0] + ":" + (int) ratio[1], 22, Ui.TEXT);
         size.setBackground(ui.tap(Ui.BUTTON, 14));
         size.setContentDescription("切換左右比例");
         size.setOnClickListener(x -> {
@@ -375,12 +432,12 @@ public class MainActivity extends Activity {
             reopen(100);
             return true;
         });
-        View settings = ui.iconButton(R.drawable.ic_settings, "桌面設定", 48, 64);
+        View settings = ui.iconButton(R.drawable.ic_settings, "桌面設定", 64, 56);
         settings.setOnClickListener(x -> pick("settings"));
 
         for (View b : new View[] {swap, size, settings}) {
-            LinearLayout.LayoutParams p = ui.lp(48, 64);
-            p.setMargins(0, ui.px(6), 0, ui.px(6));
+            LinearLayout.LayoutParams p = ui.lp(64, 56);
+            p.leftMargin = ui.px(6);
             v.addView(b, p);
         }
         return v;

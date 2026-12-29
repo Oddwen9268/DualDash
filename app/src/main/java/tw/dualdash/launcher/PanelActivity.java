@@ -184,6 +184,11 @@ public class PanelActivity extends Activity {
         });
         row(v, "左屏預設 App", name("home0"), () -> change("home0"));
         row(v, "右屏預設 App", name("home1"), () -> change("home1"));
+        boolean keep = store.getInt("keepOld") == 1;
+        row(v, "換 App 後關閉舊的", keep ? "關" : "開（較順暢）", () -> {
+            store.setInt("keepOld", keep ? 0 : 1);
+            settings();
+        });
         row(v, "設為預設桌面", Apps.isDefaultHome(this) ? "已設定" : "尚未設定",
                 () -> open(new Intent(Settings.ACTION_HOME_SETTINGS)));
         row(v, "自由視窗", Apps.windowsReady(this) ? "已啟用" : "未啟用，點此開啟開發人員選項",
