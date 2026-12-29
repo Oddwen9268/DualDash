@@ -83,17 +83,20 @@ final class Apps {
     }
 
     /** bounds 為 null 時全螢幕開啟，否則以該範圍的自由視窗開啟。 */
-    static boolean start(Context c, Intent i, Rect bounds) {
+    static Bundle options(Context c, Rect bounds) {
         ActivityOptions o = ActivityOptions.makeCustomAnimation(c, 0, 0); // 不播動畫，切換較快
-        // 若 App 正被其他桌面的內嵌視窗佔用，要求移回主螢幕
         o.setLaunchDisplayId(Display.DEFAULT_DISPLAY);
         if (bounds != null) o.setLaunchBounds(bounds);
         Bundle b = o.toBundle();
         if (b == null) b = new Bundle();
         // 公開 API 沒有指定視窗模式的方法，直接帶入系統使用的鍵值
         b.putInt("android.activity.windowingMode", bounds != null ? FREEFORM : FULLSCREEN);
+        return b;
+    }
+
+    static boolean start(Context c, Intent i, Rect bounds) {
         try {
-            c.startActivity(i, b);
+            c.startActivity(i, options(c, bounds));
             return true;
         } catch (Exception e) {
             Toast.makeText(c, "無法開啟：" + e.getMessage(), Toast.LENGTH_LONG).show();

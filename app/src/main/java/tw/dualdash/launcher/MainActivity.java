@@ -23,10 +23,8 @@ import android.widget.LinearLayout;
 import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 
 /** 桌面本體：上方左右兩屏，下方功能列。 */
@@ -35,10 +33,8 @@ public class MainActivity extends Activity {
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable openPanes = this::openBoth;
-    private final Runnable openRight = () -> openPane(1);
     private final FrameLayout[] slot = new FrameLayout[2];
-    /** 各 App 上次被放在哪個範圍 */
-    private final Map<String, Rect> placed = new HashMap<>();
+    private Windows win;
     /** 剛被換掉、等著關閉的 App */
     private final Set<String> closing = new HashSet<>();
     private final Runnable closeReplaced = this::closeReplaced;
@@ -78,6 +74,7 @@ public class MainActivity extends Activity {
         syu = new SyuSound(getApplicationContext(), handler, this::showLevels);
         syu.connect();
         edge = new EdgeGuard(getApplicationContext());
+        win = new Windows(this, store, handler);
         store.firstRun(Apps.list(this, Intent.CATEGORY_LAUNCHER));
         store.fillTabs();
         getContentResolver().registerContentObserver(Settings.System.CONTENT_URI, true, systemChange);
@@ -117,6 +114,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        win.newRound();
         syu.close();
         edge.hide();
         handler.removeCallbacksAndMessages(null);
@@ -141,7 +139,6 @@ public class MainActivity extends Activity {
 
     private void reopen(long delay) {
         handler.removeCallbacks(openPanes);
-        handler.removeCallbacks(openRight);
         if (windows()) handler.postDelayed(openPanes, delay);
     }
 
@@ -160,26 +157,38 @@ public class MainActivity extends Activity {
             return;
         }
         closeReplaced();
-        openPane(0);
-        // 兩個 App 同時啟動時，第二個可能不會出現，所以錯開
-        handler.removeCallbacks(openRight);
-        handler.postDelayed(openRight, 400);
-        if (!closing.isEmpty()) { // 有些 App 停得比較慢，稍後再關一次
+        win.newRound();
+        openPane(0, () -> openPane(1, () -> {
+            if (closing.isEmpty()) return; // 有些 App 停得比較慢，稍後再關一次
             handler.removeCallbacks(closeReplaced);
             handler.postDelayed(closeReplaced, 3000);
-        }
+        }));
     }
 
-    private void openPane(int i) {
+    /** 單獨開一屏 */
+    private void openOne(int i) {
+        win.newRound();
+        openPane(i, () -> {});
+    }
+
+    private void openPane(int i, Runnable done) {
         String app = panes.now[i];
-        if (Apps.label(this, app) == null) return;
-        Rect r = null;
-        if (windows()) {
-            r = area(slot[i]);
-            if (r.isEmpty()) return;
-            if (started) edge.show(EdgeGuard.around(area(slot[0]), area(slot[1]), area(screen).right, guard));
+        if (Apps.label(this, app) == null) {
+            done.run();
+            return;
         }
-        place(app, r, r != null && !r.equals(placed.get(app)));
+        if (!windows()) {
+            Apps.start(this, Apps.intent(app), null);
+            done.run();
+            return;
+        }
+        Rect r = area(slot[i]);
+        if (r.isEmpty()) {
+            done.run();
+            return;
+        }
+        if (started) edge.show(EdgeGuard.around(area(slot[0]), area(slot[1]), area(screen).right, guard));
+        win.place(app, r, done);
     }
 
     private static Rect area(View v) {
@@ -188,22 +197,11 @@ public class MainActivity extends Activity {
         return new Rect(at[0], at[1], at[0] + v.getWidth(), at[1] + v.getHeight());
     }
 
-    /**
-     * 把 App 放到指定範圍。已開著的 App 只會被叫到前面，不會套用新的大小，
-     * 所以範圍改變時要讓它重新載入（reload）才會貼齊框架。
-     */
-    private void place(String app, Rect r, boolean reload) {
-        Intent i = Apps.intent(app);
-        if (reload) i.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK);
-        if (Apps.start(this, i, r)) placed.put(app, r);
-    }
-
     /** 把這一屏的 App 放大到整個畫面（保留車機狀態列）；按 Home 鍵回到雙屏 */
     private void openFull(int i) {
         String app = panes.now[i];
         if (Apps.label(this, app) == null) return;
         handler.removeCallbacks(openPanes);
-        handler.removeCallbacks(openRight);
         Rect r = null;
         if (windows()) {
             int[] at = new int[2];
@@ -213,7 +211,9 @@ public class MainActivity extends Activity {
                     at[1] + screen.getHeight() - screen.getPaddingBottom());
         }
         edge.hide();
-        place(app, r, r != null);
+        win.newRound();
+        if (r == null) Apps.start(this, Apps.intent(app), null);
+        else win.place(app, r, () -> {});
     }
 
     /** 長按：該格變成「移除」，再點一次才真的移除，避免行車顛簸誤刪 */
@@ -239,8 +239,7 @@ public class MainActivity extends Activity {
         if (handledRemove("tabs" + i, app)) return;
         String left = panes.now[0], right = panes.now[1];
         if (app.equals(panes.now[i]) && windows()) { // 點目前的 App：重新貼齊框架
-            placed.remove(app);
-            openPane(i);
+            openOne(i);
             return;
         }
         panes.put(i, app);
@@ -288,7 +287,7 @@ public class MainActivity extends Activity {
         // 等新版面排好，才量得到視窗範圍
         handler.postDelayed(() -> {
             if (l == r || mode() == Store.MODE_SPLIT) openBoth();
-            else openPane(l ? 0 : 1);
+            else openOne(l ? 0 : 1);
         }, 100);
     }
 
@@ -300,7 +299,6 @@ public class MainActivity extends Activity {
     private void closeReplaced() {
         ActivityManager am = (ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
         for (String app : closing) {
-            placed.remove(app);
             ComponentName c = ComponentName.unflattenFromString(app);
             if (c != null && gone(app)) am.killBackgroundProcesses(c.getPackageName());
         }
@@ -374,7 +372,10 @@ public class MainActivity extends Activity {
         body.setOnClickListener(x -> {
             if (Apps.label(this, panes.now[i]) == null) pick("pane" + i);
             else if (mode() == Store.MODE_SPLIT) openBoth();
-            else openPane(i);
+            else { // 看得到這個提示，代表視窗不在了
+                win.forget(panes.now[i]);
+                openOne(i);
+            }
         });
         slot[i] = body;
         return body;
