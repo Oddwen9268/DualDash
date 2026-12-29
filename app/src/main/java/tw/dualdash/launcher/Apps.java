@@ -88,8 +88,12 @@ final class Apps {
     }
 
     static Bundle options(Context c, Rect bounds, boolean full) {
+        return options(c, bounds, full, Display.DEFAULT_DISPLAY);
+    }
+
+    private static Bundle options(Context c, Rect bounds, boolean full, int display) {
         ActivityOptions o = ActivityOptions.makeCustomAnimation(c, 0, 0); // 不播動畫，切換較快
-        o.setLaunchDisplayId(Display.DEFAULT_DISPLAY);
+        o.setLaunchDisplayId(display);
         if (bounds != null) o.setLaunchBounds(bounds);
         Bundle b = o.toBundle();
         if (b == null) b = new Bundle();
@@ -99,8 +103,17 @@ final class Apps {
     }
 
     static boolean start(Context c, Intent i, Rect bounds) {
+        return start(c, i, options(c, bounds));
+    }
+
+    /** 在指定的虛擬螢幕上全螢幕開啟 */
+    static boolean startOn(Context c, Intent i, int display) {
+        return start(c, i, options(c, null, true, display));
+    }
+
+    private static boolean start(Context c, Intent i, Bundle options) {
         try {
-            c.startActivity(i, options(c, bounds));
+            c.startActivity(i, options);
             return true;
         } catch (Exception e) {
             Toast.makeText(c, "無法開啟：" + e.getMessage(), Toast.LENGTH_LONG).show();

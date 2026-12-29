@@ -11,7 +11,7 @@ final class Store {
     static final int DOCK_MAX = 6;
     /** 每屏上方的快選最多幾個 */
     static final int TABS_MAX = 5;
-    static final int MODE_WINDOW = 0, MODE_SPLIT = 1, MODE_FULL = 2;
+    static final int MODE_WINDOW = 0, MODE_SPLIT = 1, MODE_FULL = 2, MODE_EMBED = 3;
 
     private final SharedPreferences p;
 

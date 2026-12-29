@@ -22,7 +22,8 @@ import java.util.List;
 
 /** 選 App 與桌面設定。 */
 public class PanelActivity extends Activity {
-    private static final String[] MODES = {"雙視窗（建議）", "系統分割畫面（實驗）", "單一全螢幕"};
+    private static final String[] MODES = {"雙視窗（建議）", "系統分割畫面（實驗）", "單一全螢幕", "內嵌視窗（需要 Shizuku）"};
+    private static final String[] SCALES = {"100%", "85%（顯示較多內容）", "70%（顯示最多內容）"};
     private Ui ui;
     private Store store;
     private String key;
@@ -156,6 +157,17 @@ public class PanelActivity extends Activity {
             store.setInt("mode", (mode + 1) % MODES.length);
             settings();
         });
+        if (mode == Store.MODE_EMBED) {
+            row(v, "Shizuku", Embed.status, () -> {
+                Intent i = getPackageManager().getLaunchIntentForPackage(Embed.SHIZUKU);
+                if (i != null) open(i);
+            });
+            int scale = store.getInt("scale") % SCALES.length;
+            row(v, "內嵌畫面縮放", SCALES[scale], () -> {
+                store.setInt("scale", (scale + 1) % SCALES.length);
+                settings();
+            });
+        }
         row(v, "左屏預設 App", name("home0"), () -> change("home0"));
         row(v, "右屏預設 App", name("home1"), () -> change("home1"));
         boolean keep = store.getInt("keepOld") == 1;

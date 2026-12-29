@@ -17,6 +17,8 @@ import android.os.SystemClock;
 import android.provider.Settings;
 import android.text.TextUtils;
 import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.TextureView;
 import android.view.View;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
@@ -40,6 +42,7 @@ public class MainActivity extends Activity {
     /** 目前真正顯示在左右兩屏的 App 與範圍；桌面剛啟動時為 null */
     private final String[] shown = new String[2];
     private final Rect[] shownAt = new Rect[2];
+    private final String[] next = new String[2];
     /** 從某一屏放大成全螢幕的 App，回到桌面時要縮回去 */
     private String expanded;
     /** 我們自己把桌面叫到最上層的時間，用來和使用者按 Home 鍵區分 */
@@ -58,6 +61,12 @@ public class MainActivity extends Activity {
     private AudioManager audio;
     private SyuSound syu;
     private EdgeGuard edge;
+    private Embed embed;
+    /** 最後碰過的那一屏，返回鍵要送給它 */
+    private int lastPane = 1;
+    private LinearLayout root;
+    private final LinearLayout[] hint = new LinearLayout[2];
+    private boolean builtEmbed;
     private int guard;
     private boolean started;
     private SeekBar volume, brightness;
@@ -88,9 +97,15 @@ public class MainActivity extends Activity {
         syu.connect();
         edge = new EdgeGuard(getApplicationContext());
         win = new Windows(this, store, handler);
+        embed = new Embed(this, handler, this::embedChanged);
         store.firstRun(Apps.list(this, Intent.CATEGORY_LAUNCHER));
         store.fillTabs();
         getContentResolver().registerContentObserver(Settings.System.CONTENT_URI, true, systemChange);
+        if (store.getInt("askedEmbed") == 0 && mode() == Store.MODE_WINDOW && Embed.installed(this)) {
+            store.setInt("askedEmbed", 1); // 裝了 Shizuku 就自動改用內嵌視窗，之後可在設定裡改
+            store.setInt("mode", Store.MODE_EMBED);
+        }
+        if (embedded()) embed.start(paneDpi());
         render();
         handler.postDelayed(() -> { // 開機時稍等系統就緒
             booted = true;
@@ -144,6 +159,7 @@ public class MainActivity extends Activity {
         win.newRound();
         syu.close();
         edge.hide();
+        embed.stop();
         handler.removeCallbacksAndMessages(null);
         getContentResolver().unregisterContentObserver(systemChange);
         super.onDestroy();
@@ -151,7 +167,11 @@ public class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
-        // 桌面不因返回鍵關閉
+        // 桌面不因返回鍵關閉；內嵌視窗時，返回鍵送給最後碰過的那一屏
+        if (!embedded()) return;
+        embed.key(lastPane, KeyEvent.KEYCODE_BACK);
+        handler.removeCallbacks(settle);
+        handler.postDelayed(settle, 700); // App 若因此關閉，再把它開回來
     }
 
     private int mode() {
@@ -160,6 +180,74 @@ public class MainActivity extends Activity {
 
     private boolean windows() {
         return mode() == Store.MODE_WINDOW && Apps.windowsReady(this);
+    }
+
+    // ---------- 內嵌視窗 ----------
+
+    private boolean embedded() {
+        return mode() == Store.MODE_EMBED;
+    }
+
+    private int paneDpi() {
+        float[] scale = {1f, 0.85f, 0.7f};
+        return Math.round(getResources().getDisplayMetrics().densityDpi * scale[store.getInt("scale") % 3]);
+    }
+
+    /** Shizuku 或畫面框的狀態改變 */
+    private void embedChanged() {
+        if (!booted) return;
+        handler.removeCallbacks(settle);
+        handler.postDelayed(settle, 100);
+    }
+
+    private void arrangeEmbed() {
+        if (!started) return;
+        noteOpened();
+        embed.density(paneDpi());
+        for (String old : shown) {
+            if (old != null && gone(old)) closing.add(old);
+        }
+        closing.removeIf(app -> !gone(app));
+        next[0] = shown[0];
+        next[1] = shown[1];
+        boolean both = true;
+        for (int i = 0; i < 2; i++) both &= fill(i);
+        shown[0] = next[0];
+        shown[1] = next[1];
+        if (both) expanded = null;
+        if (!closing.isEmpty() && store.getInt("keepOld") == 0) {
+            handler.removeCallbacks(closeReplaced);
+            handler.postDelayed(closeReplaced, 2500);
+        }
+    }
+
+    /** 確認這一屏正在顯示該顯示的 App；已經是的話什麼都不做，所以不會閃 */
+    private boolean fill(int i) {
+        String app = panes.now[i];
+        int screenId = embed.display(i);
+        if (screenId < 0) return false;
+        if (Apps.label(this, app) == null) return true;
+        String pkg = ComponentName.unflattenFromString(app).getPackageName();
+        if (app.equals(shown[i]) && pkg.equals(embed.top(screenId))) return true;
+        // 原本就在某一屏的（全螢幕返回、左右對調）直接搬過來，內容不中斷
+        boolean open = app.equals(expanded) || app.equals(shown[0]) || app.equals(shown[1]);
+        if (!(open && embed.move(pkg, screenId))) Apps.startOn(this, Apps.intent(app), screenId);
+        Windows.note("內嵌 " + Apps.label(this, app) + " → #" + screenId);
+        next[i] = app;
+        handler.postDelayed(() -> {
+            if (!started || !app.equals(panes.now[i]) || embed.display(i) != screenId) return;
+            String top = embed.top(screenId);
+            if (top.equals(pkg)) return;
+            Windows.note((i == 0 ? "左屏" : "右屏") + "改用備用方式，目前是「" + top + "」：" + embed.shellStart(app, screenId));
+        }, 3000);
+        return true;
+    }
+
+    private void noteOpened() {
+        String opened = store.get("opened"); // 從「主畫面」清單全螢幕開啟的 App
+        if (opened == null) return;
+        store.set("opened", null);
+        if (opened.equals(shown[0]) || opened.equals(shown[1])) expanded = opened;
     }
 
     // ---------- 開啟 App ----------
@@ -178,6 +266,10 @@ public class MainActivity extends Activity {
     }
 
     private void arrangeNow(boolean covered) {
+        if (embedded()) {
+            arrangeEmbed();
+            return;
+        }
         if (!windows()) return;
         if (!started) {
             coveredLater |= covered;
@@ -186,11 +278,7 @@ public class MainActivity extends Activity {
         if (askEdgeOnce()) return;
         covered |= coveredLater;
         coveredLater = false;
-        String opened = store.get("opened"); // 從「主畫面」清單全螢幕開啟的 App
-        if (opened != null) {
-            store.set("opened", null);
-            if (opened.equals(shown[0]) || opened.equals(shown[1])) expanded = opened;
-        }
+        noteOpened();
         Rect[] at = {area(slot[0]), area(slot[1])};
         if (at[0].isEmpty() || at[1].isEmpty()) return;
         for (String old : shown) {
@@ -260,6 +348,15 @@ public class MainActivity extends Activity {
         if (Apps.label(this, app) == null) return;
         handler.removeCallbacks(settle);
         int i = app.equals(shown[0]) ? 0 : app.equals(shown[1]) ? 1 : -1;
+        if (embedded() && i >= 0 && embed.display(i) >= 0) {
+            expanded = app;
+            String pkg = ComponentName.unflattenFromString(app).getPackageName();
+            if (!embed.move(pkg, 0)) Apps.start(this, Apps.intent(app), null);
+            handler.postDelayed(() -> { // 沒有順利放大時改用一般方式
+                if (started && app.equals(expanded)) Apps.start(this, Apps.intent(app), null);
+            }, 3500);
+            return;
+        }
         if (!windows() || i < 0) {
             Apps.start(this, Apps.intent(app), null);
             return;
@@ -297,10 +394,13 @@ public class MainActivity extends Activity {
     /** 點每屏上方的快選：在那一屏換 App。左右兩屏只會從這裡改變 */
     private void tapTab(int i, String app) {
         if (handledRemove("tabs" + i, app)) return;
-        if (app.equals(panes.now[i])) shownAt[i] = null; // 點目前的 App：重新貼齊框架
+        if (app.equals(panes.now[i])) { // 點目前的 App：重新貼齊框架
+            shownAt[i] = null;
+            if (embedded()) shown[i] = null;
+        }
         panes.put(i, app);
         store.save(panes);
-        if (windows()) {
+        if (windows() || embedded()) {
             arrange(false);
         } else {
             render();
@@ -357,13 +457,45 @@ public class MainActivity extends Activity {
     private String signature() {
         PaneState p = store.panes();
         return p.now[0] + "\t" + p.now[1] + "\t" + store.getInt("ratio") + "\t" + store.getInt("mode") + "\t"
+                + (embedded() ? Embed.status : "") + "\t"
                 + store.list("dock") + store.list("tabs0") + store.list("tabs1") + removing;
     }
 
     private void render() {
         panes = store.panes();
         drawn = signature();
-        LinearLayout root = new LinearLayout(this);
+        float[] ratio = RATIO[store.getInt("ratio") % RATIO.length];
+        if (root == null || builtEmbed != embedded()) {
+            build();
+        } else {
+            root.removeViewAt(2);
+            root.removeViewAt(0);
+        }
+
+        LinearLayout bar = new LinearLayout(this);
+        bar.addView(tabs(0), new LinearLayout.LayoutParams(0, -1, 1));
+        bar.addView(tools(ratio), ui.lp(-2, -1));
+        bar.addView(tabs(1), new LinearLayout.LayoutParams(0, -1, 1));
+        root.addView(bar, 0, ui.lp(-1, 56));
+
+        for (int i = 0; i < 2; i++) {
+            slot[i].setLayoutParams(new LinearLayout.LayoutParams(0, -1, ratio[i]));
+            updateHint(i);
+        }
+
+        LinearLayout.LayoutParams d = ui.lp(-1, 116);
+        d.topMargin = guard;
+        root.addView(dock(), 2, d);
+        showLevels();
+    }
+
+    /** 建立固定不動的外框；左右兩屏建立後就不再重建，換 App 時才不會閃 */
+    private void build() {
+        builtEmbed = embedded();
+        if (builtEmbed) embed.start(paneDpi());
+        else embed.stop();
+        shown[0] = shown[1] = null;
+        root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         FrameLayout frame = new FrameLayout(this);
         screen = frame;
@@ -372,54 +504,78 @@ public class MainActivity extends Activity {
         fill.setMargins(ui.px(12), ui.px(8), ui.px(12), ui.px(12));
         frame.addView(root, fill);
 
-        // 系統在自由視窗外圍 30dp 內會攔截觸控（用來拖拉大小），按鈕都要離開這個範圍
-        guard = Math.max(ui.px(12), (int) Math.ceil(getResources().getDisplayMetrics().density * 30) + 4);
-
-        float[] ratio = RATIO[store.getInt("ratio") % RATIO.length];
-        LinearLayout bar = new LinearLayout(this);
-        bar.addView(tabs(0), new LinearLayout.LayoutParams(0, -1, 1));
-        bar.addView(tools(ratio), ui.lp(-2, -1));
-        bar.addView(tabs(1), new LinearLayout.LayoutParams(0, -1, 1));
-        root.addView(bar, ui.lp(-1, 56));
+        // 系統在自由視窗外圍 30dp 內會攔截觸控（用來拖拉大小），按鈕都要離開這個範圍；內嵌視窗沒有這個問題
+        guard = builtEmbed ? ui.px(12)
+                : Math.max(ui.px(12), (int) Math.ceil(getResources().getDisplayMetrics().density * 30) + 4);
 
         LinearLayout top = new LinearLayout(this);
-        top.addView(paneView(0), new LinearLayout.LayoutParams(0, -1, ratio[0]));
+        top.addView(paneView(0), new LinearLayout.LayoutParams(0, -1, 1));
         top.addView(new View(this), new LinearLayout.LayoutParams(guard, -1)); // 兩個視窗的感應區不重疊
-        top.addView(paneView(1), new LinearLayout.LayoutParams(0, -1, ratio[1]));
+        top.addView(paneView(1), new LinearLayout.LayoutParams(0, -1, 1));
         LinearLayout.LayoutParams t = new LinearLayout.LayoutParams(-1, 0, 1);
         t.topMargin = guard;
+        root.addView(new View(this), 0, ui.lp(-1, 56)); // 先佔位，render 會換掉
         root.addView(top, t);
-
-        LinearLayout.LayoutParams d = ui.lp(-1, 116);
-        d.topMargin = guard;
-        root.addView(dock(), d);
+        root.addView(new View(this), ui.lp(-1, 116));
+        root.removeViewAt(2);
+        root.removeViewAt(0);
         setContentView(frame);
-        showLevels();
     }
 
     private View paneView(int i) {
-        String name = Apps.label(this, panes.now[i]);
         FrameLayout body = new FrameLayout(this);
-        body.setBackground(ui.tap(Ui.PANEL, 22));
-        LinearLayout hint = ui.tile(name == null ? getDrawable(R.drawable.ic_add) : Apps.icon(this, panes.now[i]),
-                name == null ? "點一下選擇 App" : "點一下開啟", 96, 24);
-        body.addView(hint, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
-        if (name != null && windows()) { // 視窗出現前先保持空白，避免圖示一閃而過
-            hint.setAlpha(0);
-            hint.animate().alpha(1).setStartDelay(3000).setDuration(300);
+        body.setBackground(ui.box(Ui.PANEL, 22));
+        body.setClipToOutline(true);
+        hint[i] = new LinearLayout(this);
+        body.addView(hint[i], new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
+        if (builtEmbed) {
+            TextureView v = embed.view(i);
+            v.setOnTouchListener((x, e) -> {
+                // 還沒連上或還沒選 App：讓下面的提示可以點
+                if (embed.display(i) < 0 || Apps.label(this, panes.now[i]) == null) return false;
+                lastPane = i;
+                embed.touch(i, e);
+                return true;
+            });
+            body.addView(v, new FrameLayout.LayoutParams(-1, -1));
         }
-        body.setOnClickListener(x -> {
-            if (Apps.label(this, panes.now[i]) == null) pick("pane" + i);
-            else if (mode() == Store.MODE_SPLIT) openSplit();
-            else if (!windows()) Apps.start(this, Apps.intent(panes.now[i]), null);
-            else { // 看得到這個提示，代表視窗不在了
-                win.forget(panes.now[i]);
-                shown[i] = null;
-                arrange(false);
-            }
-        });
+        body.setOnClickListener(x -> tapEmpty(i));
         slot[i] = body;
         return body;
+    }
+
+    private void updateHint(int i) {
+        String name = Apps.label(this, panes.now[i]);
+        String say = name == null ? "點一下選擇 App" : "點一下開啟";
+        if (name != null && embedded()) say = embed.connected() ? "開啟中" : Embed.status;
+        hint[i].removeAllViews();
+        hint[i].addView(ui.tile(name == null ? getDrawable(R.drawable.ic_add) : Apps.icon(this, panes.now[i]), say, 96, 24));
+        hint[i].animate().cancel();
+        hint[i].setAlpha(1);
+        if (name != null && (windows() || embed.connected())) { // 畫面出現前先保持空白，避免圖示一閃而過
+            hint[i].setAlpha(0);
+            hint[i].animate().alpha(1).setStartDelay(3000).setDuration(300);
+        }
+    }
+
+    /** 點到空的框：代表 App 還沒開、視窗不在了，或 Shizuku 還沒連上 */
+    private void tapEmpty(int i) {
+        String app = panes.now[i];
+        if (Apps.label(this, app) == null) {
+            pick("pane" + i);
+        } else if (mode() == Store.MODE_SPLIT) {
+            openSplit();
+        } else if (embedded()) {
+            Intent shizuku = getPackageManager().getLaunchIntentForPackage(Embed.SHIZUKU);
+            if (shizuku != null) Apps.start(this, shizuku, null);
+            else Toast.makeText(this, "內嵌視窗需要先安裝並啟動 Shizuku，或到設定改用雙視窗", Toast.LENGTH_LONG).show();
+        } else if (windows()) {
+            win.forget(app);
+            shown[i] = null;
+            arrange(false);
+        } else {
+            Apps.start(this, Apps.intent(app), null);
+        }
     }
 
     /** 每屏上方的快選列。放在視窗外面，才不會被 App 蓋住 */
