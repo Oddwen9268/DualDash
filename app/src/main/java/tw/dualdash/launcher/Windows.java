@@ -6,7 +6,9 @@ import android.content.Intent;
 import android.graphics.Rect;
 import android.os.Handler;
 import android.widget.Toast;
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 
 /**
@@ -16,6 +18,18 @@ import java.util.Set;
  * 要移動既有視窗得用 moveTaskToFront，它會套用新範圍而且不必重新載入 App，但需要知道視窗編號。
  */
 final class Windows {
+    private static final List<String> LOG = new ArrayList<>();
+
+    /** 最近幾次開窗的紀錄，顯示在設定頁供排查 */
+    static void note(String line) {
+        LOG.add(line);
+        if (LOG.size() > 8) LOG.remove(0);
+    }
+
+    static String log() {
+        return LOG.isEmpty() ? "（尚無）" : String.join("\n", LOG);
+    }
+
     private final Context c;
     private final Store store;
     private final Handler h;
@@ -43,7 +57,7 @@ final class Windows {
 
     void place(String app, Rect r, Runnable done) {
         if (known.contains(app)) {
-            move(store.getInt("task:" + app), r);
+            move(app, store.getInt("task:" + app), r);
             done.run();
             return;
         }
@@ -54,12 +68,13 @@ final class Windows {
             }
             read(after -> {
                 int id = ProbeActivity.created(before, after);
+                note("開啟 " + Apps.label(c, app) + "：" + before + "→" + after + (id > 0 ? "，新視窗 " + id : "，沿用舊視窗"));
                 if (id > 0) {
                     remember(app, id);
                     done.run();
                 } else if (store.getInt("task:" + app) > 0) {
                     remember(app, store.getInt("task:" + app));
-                    move(store.getInt("task:" + app), r);
+                    move(app, store.getInt("task:" + app), r);
                     done.run();
                 } else {
                     openSeparately(app, r, after, done);
@@ -74,6 +89,7 @@ final class Windows {
         Apps.start(c, i, r);
         read(after -> {
             int id = ProbeActivity.created(before, after);
+            note("另開 " + Apps.label(c, app) + "：" + before + "→" + after + (id > 0 ? "，新視窗 " + id : "，失敗"));
             if (id > 0) {
                 remember(app, id);
             } else {
@@ -89,12 +105,14 @@ final class Windows {
         known.add(app);
     }
 
-    private void move(int id, Rect r) {
+    private void move(String app, int id, Rect r) {
+        note("移動 " + Apps.label(c, app) + " #" + id + " 到 " + r.toShortString());
         try {
             // 從全螢幕轉成視窗時，第一次只會切換模式，第二次才套用範圍
             am.moveTaskToFront(id, 0, Apps.options(c, r));
             am.moveTaskToFront(id, 0, Apps.options(c, r));
         } catch (RuntimeException e) {
+            note("移動失敗：" + e);
             Toast.makeText(c, "無法移動視窗：" + e.getMessage(), Toast.LENGTH_LONG).show();
         }
     }

@@ -203,14 +203,23 @@ public class PanelActivity extends Activity {
 
         DisplayMetrics m = new DisplayMetrics();
         getWindowManager().getDefaultDisplay().getRealMetrics(m);
-        TextView info = ui.text("車機資訊\n解析度 " + m.widthPixels + " × " + m.heightPixels + "，" + m.densityDpi + " dpi"
+        TextView info = ui.text("雙屏桌面 v" + version() + "\n解析度 " + m.widthPixels + " × " + m.heightPixels + "，" + m.densityDpi + " dpi"
                 + "\nAndroid " + Build.VERSION.RELEASE + "，型號 " + Build.MODEL
                 + "\n韌體 " + Build.DISPLAY
                 + "\n方易通音量 " + (SyuSound.reported < 0 ? "未連線，使用 Android 音量" : SyuSound.reported + " / " + SyuSound.MAX)
-                + "\n內建音效 " + (Apps.equalizer(this, null) == null ? "找不到" : "找到"), 22, Ui.MUTED);
+                + "\n內建音效 " + (Apps.equalizer(this, null) == null ? "找不到" : "找到")
+                + "\n\n最近的視窗動作\n" + Windows.log(), 22, Ui.MUTED);
         info.setGravity(Gravity.START);
         info.setPadding(0, ui.px(20), 0, 0);
         v.addView(info);
+    }
+
+    private String version() {
+        try {
+            return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (Exception e) {
+            return "?";
+        }
     }
 
     private String name(String k) {

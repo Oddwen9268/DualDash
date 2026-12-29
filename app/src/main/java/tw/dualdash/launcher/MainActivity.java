@@ -197,23 +197,15 @@ public class MainActivity extends Activity {
         return new Rect(at[0], at[1], at[0] + v.getWidth(), at[1] + v.getHeight());
     }
 
-    /** 把這一屏的 App 放大到整個畫面（保留車機狀態列）；按 Home 鍵回到雙屏 */
+    /** 把這一屏的 App 切成系統全螢幕，不需要重新載入；按 Home 鍵回到雙屏 */
     private void openFull(int i) {
         String app = panes.now[i];
         if (Apps.label(this, app) == null) return;
         handler.removeCallbacks(openPanes);
-        Rect r = null;
-        if (windows()) {
-            int[] at = new int[2];
-            screen.getLocationOnScreen(at);
-            r = new Rect(at[0] + screen.getPaddingLeft(), at[1] + screen.getPaddingTop(),
-                    at[0] + screen.getWidth() - screen.getPaddingRight(),
-                    at[1] + screen.getHeight() - screen.getPaddingBottom());
-        }
         edge.hide();
         win.newRound();
-        if (r == null) Apps.start(this, Apps.intent(app), null);
-        else win.place(app, r, () -> {});
+        Windows.note("全螢幕 " + Apps.label(this, app));
+        Apps.start(this, Apps.intent(app), null);
     }
 
     /** 長按：該格變成「移除」，再點一次才真的移除，避免行車顛簸誤刪 */
