@@ -6,8 +6,8 @@ android {
     defaultConfig {
         minSdk 29
         targetSdk 33
-        versionCode 10
-        versionName '0.10'
+        versionCode 11
+        versionName '0.11'
     }
     signingConfigs {
         // 固定的測試金鑰：每次編譯簽章相同，才能直接覆蓋更新

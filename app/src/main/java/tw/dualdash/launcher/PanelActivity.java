@@ -26,8 +26,6 @@ public class PanelActivity extends Activity {
     private Ui ui;
     private Store store;
     private String key;
-    /** 新增到功能列時，App 要開在哪一屏 */
-    private int side = 1;
 
     static Intent writeSettings(Context c) {
         return new Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:" + c.getPackageName()))
@@ -70,9 +68,8 @@ public class PanelActivity extends Activity {
         return v;
     }
 
-    /** 回到桌面，桌面會重新載入設定並開啟兩屏 */
+    /** 關閉選單就會看到桌面；左右兩屏一直在後面，桌面只會調整有改變的部分 */
     private void back() {
-        startActivity(StartActivity.home(this));
         finish();
     }
 
@@ -96,7 +93,6 @@ public class PanelActivity extends Activity {
         if (key.equals("dock")) {
             List<String> used = store.list("dock");
             apps.removeIf(e -> used.contains(e.id)); // 已在功能列上的不重複列出
-            v.addView(sideChooser(), ui.lp(-1, 84));
         }
         GridView g = new GridView(this);
         g.setNumColumns(7);
@@ -130,10 +126,11 @@ public class PanelActivity extends Activity {
         g.setOnItemClickListener((parent, view, i, id) -> {
             String app = apps.get(i).id;
             if (key.equals("open")) {
+                store.set("opened", app);
                 Apps.start(this, Apps.intent(app), null);
                 finish();
             } else if (key.equals("dock")) {
-                store.addDock(app, side);
+                store.add("dock", app);
                 back();
             } else {
                 store.assign(key, app);
@@ -141,29 +138,6 @@ public class PanelActivity extends Activity {
             }
         });
         v.addView(g, new LinearLayout.LayoutParams(-1, 0, 1));
-    }
-
-    private View sideChooser() {
-        LinearLayout v = new LinearLayout(this);
-        v.setGravity(Gravity.CENTER_VERTICAL);
-        v.setPadding(ui.px(32), 0, ui.px(32), ui.px(20));
-        TextView t = ui.text("點選後開在", 24, Ui.MUTED);
-        t.setPadding(0, 0, ui.px(20), 0);
-        v.addView(t);
-        String[] names = {"左屏", "右屏"};
-        for (int n = 0; n < 2; n++) {
-            final int i = n;
-            TextView b = ui.text(names[i], 24, i == side ? Ui.PANEL : Ui.TEXT);
-            b.setBackground(ui.tap(i == side ? Ui.ACCENT : Ui.ACTIVE, 16));
-            b.setOnClickListener(x -> {
-                side = i;
-                picker();
-            });
-            LinearLayout.LayoutParams p = ui.lp(130, 60);
-            p.rightMargin = ui.px(10);
-            v.addView(b, p);
-        }
-        return v;
     }
 
     // ---------- 設定 ----------

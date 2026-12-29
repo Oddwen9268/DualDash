@@ -55,9 +55,24 @@ final class Windows {
         known.remove(app);
     }
 
-    void place(String app, Rect r, Runnable done) {
+    /** 把已開著的視窗切成系統全螢幕；不知道編號時回傳 false。own 是它在框架裡的範圍 */
+    boolean expand(String app, Rect own) {
+        if (!known.contains(app) || own == null) return false;
+        int id = store.getInt("task:" + app);
+        note("放大 " + Apps.label(c, app) + " #" + id);
+        try {
+            am.moveTaskToFront(id, 0, Apps.options(c, own, true));
+            return true;
+        } catch (RuntimeException e) {
+            note("放大失敗：" + e);
+            return false;
+        }
+    }
+
+    /** twice：App 可能正處於全螢幕，第一次只會切換模式，要再套一次範圍 */
+    void place(String app, Rect r, boolean twice, Runnable done) {
         if (known.contains(app)) {
-            move(app, store.getInt("task:" + app), r);
+            move(app, store.getInt("task:" + app), r, twice);
             done.run();
             return;
         }
@@ -74,7 +89,7 @@ final class Windows {
                     done.run();
                 } else if (store.getInt("task:" + app) > 0) {
                     remember(app, store.getInt("task:" + app));
-                    move(app, store.getInt("task:" + app), r);
+                    move(app, store.getInt("task:" + app), r, true);
                     done.run();
                 } else {
                     openSeparately(app, r, after, done);
@@ -105,12 +120,11 @@ final class Windows {
         known.add(app);
     }
 
-    private void move(String app, int id, Rect r) {
+    private void move(String app, int id, Rect r, boolean twice) {
         note("移動 " + Apps.label(c, app) + " #" + id + " 到 " + r.toShortString());
         try {
-            // 從全螢幕轉成視窗時，第一次只會切換模式，第二次才套用範圍
             am.moveTaskToFront(id, 0, Apps.options(c, r));
-            am.moveTaskToFront(id, 0, Apps.options(c, r));
+            if (twice) am.moveTaskToFront(id, 0, Apps.options(c, r));
         } catch (RuntimeException e) {
             note("移動失敗：" + e);
             Toast.makeText(c, "無法移動視窗：" + e.getMessage(), Toast.LENGTH_LONG).show();

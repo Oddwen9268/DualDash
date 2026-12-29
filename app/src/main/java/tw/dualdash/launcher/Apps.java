@@ -84,13 +84,17 @@ final class Apps {
 
     /** bounds 為 null 時全螢幕開啟，否則以該範圍的自由視窗開啟。 */
     static Bundle options(Context c, Rect bounds) {
+        return options(c, bounds, bounds == null);
+    }
+
+    static Bundle options(Context c, Rect bounds, boolean full) {
         ActivityOptions o = ActivityOptions.makeCustomAnimation(c, 0, 0); // 不播動畫，切換較快
         o.setLaunchDisplayId(Display.DEFAULT_DISPLAY);
         if (bounds != null) o.setLaunchBounds(bounds);
         Bundle b = o.toBundle();
         if (b == null) b = new Bundle();
         // 公開 API 沒有指定視窗模式的方法，直接帶入系統使用的鍵值
-        b.putInt("android.activity.windowingMode", bounds != null ? FREEFORM : FULLSCREEN);
+        b.putInt("android.activity.windowingMode", full ? FULLSCREEN : FREEFORM);
         return b;
     }
 

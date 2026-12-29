@@ -2,6 +2,7 @@ package tw.dualdash.launcher;
 
 import android.app.Activity;
 import android.app.ActivityManager;
+import android.app.ActivityOptions;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
@@ -12,6 +13,7 @@ import android.media.AudioManager;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.text.TextUtils;
 import android.view.Gravity;
@@ -32,12 +34,23 @@ public class MainActivity extends Activity {
     private static final float[][] RATIO = {{5, 5}, {6, 4}, {7, 3}, {3, 7}, {4, 6}};
 
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private final Runnable openPanes = this::openBoth;
+    private final Runnable settle = () -> arrange(false);
     private final FrameLayout[] slot = new FrameLayout[2];
     private Windows win;
+    /** 目前真正顯示在左右兩屏的 App 與範圍；桌面剛啟動時為 null */
+    private final String[] shown = new String[2];
+    private final Rect[] shownAt = new Rect[2];
+    /** 從某一屏放大成全螢幕的 App，回到桌面時要縮回去 */
+    private String expanded;
+    /** 我們自己把桌面叫到最上層的時間，用來和使用者按 Home 鍵區分 */
+    private long selfHome;
+    private boolean booted;
+    /** 按了 Home 鍵但桌面還沒顯示完成，等 onStart 再處理 */
+    private boolean coveredLater;
     /** 剛被換掉、等著關閉的 App */
     private final Set<String> closing = new HashSet<>();
     private final Runnable closeReplaced = this::closeReplaced;
+    private String drawn;
     private FrameLayout screen;
     private Ui ui;
     private Store store;
@@ -79,23 +92,37 @@ public class MainActivity extends Activity {
         store.fillTabs();
         getContentResolver().registerContentObserver(Settings.System.CONTENT_URI, true, systemChange);
         render();
-        reopen(1500); // 開機時稍等系統就緒
+        handler.postDelayed(() -> { // 開機時稍等系統就緒
+            booted = true;
+            arrange(true);
+        }, 1500);
     }
 
-    /** 按 Home 鍵，或從選單選完 App 回來 */
+    /** 按 Home 鍵：桌面會蓋到最上層，立刻把左右兩屏叫回來 */
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        if (SystemClock.uptimeMillis() - selfHome < 1500) {
+            selfHome = 0; // 是我們自己叫的，左右兩屏已經排好
+            return;
+        }
+        if (!booted) return;
         handler.removeCallbacks(cancelRemove);
+        handler.removeCallbacks(settle);
         removing = null;
-        render();
-        reopen(closing.isEmpty() ? 200 : 450);
+        arrange(true);
     }
 
+    /**
+     * 從全螢幕 App 或選單返回時會走到這裡。左右兩屏一直都在原位，
+     * 只需要把放大過的那個縮回去，其他完全不動，所以不會閃。
+     */
     @Override
     protected void onStart() {
         super.onStart();
         started = true;
+        handler.removeCallbacks(settle);
+        if (booted) handler.postDelayed(settle, 60); // 若是按 Home 鍵，onNewIntent 會接手
     }
 
     /** 桌面被全螢幕 App 完全蓋住時，收起擋板，才不會擋到別的 App */
@@ -137,58 +164,86 @@ public class MainActivity extends Activity {
 
     // ---------- 開啟 App ----------
 
-    private void reopen(long delay) {
-        handler.removeCallbacks(openPanes);
-        if (windows()) handler.postDelayed(openPanes, delay);
+    /**
+     * 讓畫面符合設定：只移動有變動的那一屏，沒變的不碰。
+     * covered 表示桌面剛蓋到最上層，兩屏都要重新叫到前面。
+     */
+    private void arrange(boolean covered) {
+        if (renderIfChanged()) {
+            // 等新版面排好，才量得到範圍
+            handler.postDelayed(() -> arrangeNow(covered), 50);
+        } else {
+            arrangeNow(covered);
+        }
     }
 
-    private void openBoth() {
-        if (mode() == Store.MODE_SPLIT) {
-            if (Apps.label(this, panes.now[0]) == null || Apps.label(this, panes.now[1]) == null) return;
-            startActivity(new Intent(this, SplitActivity.class)
-                    .putExtra("left", panes.now[0]).putExtra("right", panes.now[1])
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK));
+    private void arrangeNow(boolean covered) {
+        if (!windows()) return;
+        if (!started) {
+            coveredLater |= covered;
             return;
         }
-        if (windows() && !EdgeGuard.allowed(this) && store.getInt("askedEdge") == 0) {
-            store.setInt("askedEdge", 1); // 只主動問一次，之後可在設定裡開
-            Toast.makeText(this, "請允許「顯示在其他應用程式上層」，視窗邊界才不會被拉動，再按 Home 鍵回來", Toast.LENGTH_LONG).show();
-            Apps.start(this, EdgeGuard.permission(this), null);
-            return;
+        if (askEdgeOnce()) return;
+        covered |= coveredLater;
+        coveredLater = false;
+        String opened = store.get("opened"); // 從「主畫面」清單全螢幕開啟的 App
+        if (opened != null) {
+            store.set("opened", null);
+            if (opened.equals(shown[0]) || opened.equals(shown[1])) expanded = opened;
         }
-        closeReplaced();
+        Rect[] at = {area(slot[0]), area(slot[1])};
+        if (at[0].isEmpty() || at[1].isEmpty()) return;
+        for (String old : shown) {
+            if (old != null && gone(old)) closing.add(old);
+        }
+        closing.removeIf(app -> !gone(app));
+        if (!closing.isEmpty() && !covered && store.getInt("keepOld") == 0) {
+            // 自由視窗被蓋住仍會持續運算。把桌面墊到舊 App 上面，它才會停下來
+            selfHome = SystemClock.uptimeMillis();
+            startActivity(StartActivity.home(this), ActivityOptions.makeCustomAnimation(this, 0, 0).toBundle());
+            covered = true;
+        }
+        edge.show(EdgeGuard.around(at[0], at[1], area(screen).right, guard));
         win.newRound();
-        openPane(0, () -> openPane(1, () -> {
-            if (closing.isEmpty()) return; // 有些 App 停得比較慢，稍後再關一次
+        boolean all = covered;
+        String big = expanded;
+        expanded = null;
+        // 按返回離開全螢幕時，App 可能已經結束，要重新確認它的視窗
+        if (big != null && !all) win.forget(big);
+        placePane(0, at[0], all, big, () -> placePane(1, at[1], all, big, () -> {
+            if (closing.isEmpty()) return;
             handler.removeCallbacks(closeReplaced);
-            handler.postDelayed(closeReplaced, 3000);
+            handler.postDelayed(closeReplaced, 2500);
         }));
     }
 
-    /** 單獨開一屏 */
-    private void openOne(int i) {
-        win.newRound();
-        openPane(i, () -> {});
+    private void placePane(int i, Rect r, boolean all, String big, Runnable done) {
+        String app = panes.now[i];
+        boolean moved = !r.equals(shownAt[i]) || app == null || !app.equals(shown[i]);
+        if (Apps.label(this, app) == null || !(all || moved || app.equals(big))) {
+            done.run();
+            return;
+        }
+        win.place(app, r, moved, () -> {
+            shown[i] = app;
+            shownAt[i] = r;
+            done.run();
+        });
     }
 
-    private void openPane(int i, Runnable done) {
-        String app = panes.now[i];
-        if (Apps.label(this, app) == null) {
-            done.run();
-            return;
-        }
-        if (!windows()) {
-            Apps.start(this, Apps.intent(app), null);
-            done.run();
-            return;
-        }
-        Rect r = area(slot[i]);
-        if (r.isEmpty()) {
-            done.run();
-            return;
-        }
-        if (started) edge.show(EdgeGuard.around(area(slot[0]), area(slot[1]), area(screen).right, guard));
-        win.place(app, r, done);
+    private boolean askEdgeOnce() {
+        if (EdgeGuard.allowed(this) || store.getInt("askedEdge") != 0) return false;
+        store.setInt("askedEdge", 1); // 只主動問一次，之後可在設定裡開
+        Toast.makeText(this, "請允許「顯示在其他應用程式上層」，視窗邊界才不會被拉動，再按 Home 鍵回來", Toast.LENGTH_LONG).show();
+        Apps.start(this, EdgeGuard.permission(this), null);
+        return true;
+    }
+
+    private void openSplit() {
+        if (Apps.label(this, panes.now[0]) == null || Apps.label(this, panes.now[1]) == null) return;
+        startActivity(new Intent(this, SplitActivity.class)
+                .putExtra("left", panes.now[0]).putExtra("right", panes.now[1])
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK));
     }
 
     private static Rect area(View v) {
@@ -197,15 +252,28 @@ public class MainActivity extends Activity {
         return new Rect(at[0], at[1], at[0] + v.getWidth(), at[1] + v.getHeight());
     }
 
-    /** 把這一屏的 App 切成系統全螢幕，不需要重新載入；按 Home 鍵回到雙屏 */
-    private void openFull(int i) {
-        String app = panes.now[i];
+    /**
+     * 全螢幕開啟。如果它正顯示在左屏或右屏，就把那個視窗直接放大，內容不中斷；
+     * 按返回或 Home 鍵回到桌面時會縮回原位。
+     */
+    private void openFull(String app) {
         if (Apps.label(this, app) == null) return;
-        handler.removeCallbacks(openPanes);
+        handler.removeCallbacks(settle);
+        int i = app.equals(shown[0]) ? 0 : app.equals(shown[1]) ? 1 : -1;
+        if (!windows() || i < 0) {
+            Apps.start(this, Apps.intent(app), null);
+            return;
+        }
+        expanded = app;
         edge.hide();
         win.newRound();
-        Windows.note("全螢幕 " + Apps.label(this, app));
-        Apps.start(this, Apps.intent(app), null);
+        if (!win.expand(app, shownAt[i])) {
+            Apps.start(this, Apps.intent(app), null);
+            return;
+        }
+        handler.postDelayed(() -> { // 視窗已被關掉時不會有反應，改用一般方式開啟
+            if (started && app.equals(expanded)) Apps.start(this, Apps.intent(app), null);
+        }, 3500);
     }
 
     /** 長按：該格變成「移除」，再點一次才真的移除，避免行車顛簸誤刪 */
@@ -226,61 +294,24 @@ public class MainActivity extends Activity {
         return true;
     }
 
-    /** 點每屏上方的快選：直接在那一屏換 App */
+    /** 點每屏上方的快選：在那一屏換 App。左右兩屏只會從這裡改變 */
     private void tapTab(int i, String app) {
         if (handledRemove("tabs" + i, app)) return;
-        String left = panes.now[0], right = panes.now[1];
-        if (app.equals(panes.now[i]) && windows()) { // 點目前的 App：重新貼齊框架
-            openOne(i);
-            return;
-        }
+        if (app.equals(panes.now[i])) shownAt[i] = null; // 點目前的 App：重新貼齊框架
         panes.put(i, app);
-        if (!windows() && mode() != Store.MODE_SPLIT) { // 單一全螢幕，或自由視窗還沒啟用
-            store.save(panes);
-            render();
-            Apps.start(this, Apps.intent(app), null);
-            return;
-        }
-        show(left, right);
-    }
-
-    private void tapDock(String app) {
-        if (handledRemove("dock", app)) return;
-        String left = panes.now[0], right = panes.now[1];
-        if (mode() == Store.MODE_WINDOW && !windows()) {
-            // 自由視窗還沒啟用：先以全螢幕開啟，不讓按鈕失效
-            Apps.start(this, Apps.intent(app), null);
-            return;
-        }
-        if (mode() == Store.MODE_FULL) {
-            Apps.start(this, Apps.intent(app), null);
-            return;
-        }
-        panes.tap(app, store.side(app));
-        show(left, right);
-    }
-
-    /** 儲存並開啟有變動的那一屏；left、right 是變動前的 App */
-    private void show(String left, String right) {
         store.save(panes);
-        boolean l = changed(left, panes.now[0]), r = changed(right, panes.now[1]);
-        if (windows() && store.getInt("keepOld") == 0) {
-            closing.clear();
-            if (gone(left)) closing.add(left);
-            if (gone(right)) closing.add(right);
-            if (!closing.isEmpty()) {
-                // 被蓋住的自由視窗仍會持續運算。先讓桌面回到最上層，舊 App 才會停下來，
-                // 接著 onNewIntent 會關掉它，再重新開啟左右兩屏
-                startActivity(StartActivity.home(this));
-                return;
-            }
+        if (windows()) {
+            arrange(false);
+        } else {
+            render();
+            if (mode() == Store.MODE_SPLIT) openSplit();
+            else Apps.start(this, Apps.intent(app), null);
         }
-        render();
-        // 等新版面排好，才量得到視窗範圍
-        handler.postDelayed(() -> {
-            if (l == r || mode() == Store.MODE_SPLIT) openBoth();
-            else openOne(l ? 0 : 1);
-        }, 100);
+    }
+
+    /** 點功能列：一律全螢幕，不影響左右兩屏 */
+    private void tapDock(String app) {
+        if (!handledRemove("dock", app)) openFull(app);
     }
 
     private boolean gone(String app) {
@@ -294,10 +325,7 @@ public class MainActivity extends Activity {
             ComponentName c = ComponentName.unflattenFromString(app);
             if (c != null && gone(app)) am.killBackgroundProcesses(c.getPackageName());
         }
-    }
-
-    private static boolean changed(String a, String b) {
-        return a == null ? b != null : !a.equals(b);
+        closing.clear();
     }
 
     private void openEqualizer() {
@@ -318,8 +346,23 @@ public class MainActivity extends Activity {
 
     // ---------- 畫面 ----------
 
+    /** 內容真的有變才重畫，避免無謂的閃動 */
+    private boolean renderIfChanged() {
+        String now = signature();
+        if (now.equals(drawn)) return false;
+        render();
+        return true;
+    }
+
+    private String signature() {
+        PaneState p = store.panes();
+        return p.now[0] + "\t" + p.now[1] + "\t" + store.getInt("ratio") + "\t" + store.getInt("mode") + "\t"
+                + store.list("dock") + store.list("tabs0") + store.list("tabs1") + removing;
+    }
+
     private void render() {
         panes = store.panes();
+        drawn = signature();
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         FrameLayout frame = new FrameLayout(this);
@@ -361,12 +404,18 @@ public class MainActivity extends Activity {
         LinearLayout hint = ui.tile(name == null ? getDrawable(R.drawable.ic_add) : Apps.icon(this, panes.now[i]),
                 name == null ? "點一下選擇 App" : "點一下開啟", 96, 24);
         body.addView(hint, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
+        if (name != null && windows()) { // 視窗出現前先保持空白，避免圖示一閃而過
+            hint.setAlpha(0);
+            hint.animate().alpha(1).setStartDelay(3000).setDuration(300);
+        }
         body.setOnClickListener(x -> {
             if (Apps.label(this, panes.now[i]) == null) pick("pane" + i);
-            else if (mode() == Store.MODE_SPLIT) openBoth();
+            else if (mode() == Store.MODE_SPLIT) openSplit();
+            else if (!windows()) Apps.start(this, Apps.intent(panes.now[i]), null);
             else { // 看得到這個提示，代表視窗不在了
                 win.forget(panes.now[i]);
-                openOne(i);
+                shown[i] = null;
+                arrange(false);
             }
         });
         slot[i] = body;
@@ -423,7 +472,7 @@ public class MainActivity extends Activity {
         scroll.addView(v);
         row.addView(scroll, new LinearLayout.LayoutParams(0, -1, 1));
         View full = ui.iconButton(R.drawable.ic_full, i == 0 ? "左屏 App 全螢幕" : "右屏 App 全螢幕", 56, 56);
-        full.setOnClickListener(x -> openFull(i));
+        full.setOnClickListener(x -> openFull(panes.now[i]));
         LinearLayout.LayoutParams f = ui.lp(56, 56);
         f.leftMargin = ui.px(6);
         row.addView(full, f);
@@ -439,21 +488,18 @@ public class MainActivity extends Activity {
         swap.setOnClickListener(x -> {
             panes.swap();
             store.save(panes);
-            render();
-            reopen(100);
+            arrange(false);
         });
         TextView size = ui.text((int) ratio[0] + ":" + (int) ratio[1], 22, Ui.TEXT);
         size.setBackground(ui.tap(Ui.BUTTON, 14));
         size.setContentDescription("切換左右比例");
         size.setOnClickListener(x -> {
             store.setInt("ratio", (store.getInt("ratio") + 1) % RATIO.length);
-            render();
-            reopen(100);
+            arrange(false);
         });
         size.setOnLongClickListener(x -> {
             store.setInt("ratio", 0);
-            render();
-            reopen(100);
+            arrange(false);
             return true;
         });
         View settings = ui.iconButton(R.drawable.ic_settings, "桌面設定", 64, 56);

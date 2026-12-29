@@ -20,16 +20,6 @@ final class PaneState {
         now[pane] = app;
     }
 
-    /** 點功能列：沒開就開在預設側；已開著就讓該屏回到預設 App。 */
-    void tap(String app, int side) {
-        int at = same(now[0], app) ? 0 : same(now[1], app) ? 1 : -1;
-        if (at < 0) {
-            put(side, app);
-        } else if (home[at] != null && !same(home[at], now[1 - at])) {
-            now[at] = home[at];
-        }
-    }
-
     void swap() {
         String t = now[0];
         now[0] = now[1];
