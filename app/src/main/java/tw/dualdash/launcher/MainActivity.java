@@ -48,6 +48,9 @@ public class MainActivity extends Activity {
     private PaneState panes;
     private AudioManager audio;
     private SyuSound syu;
+    private EdgeGuard edge;
+    private int guard;
+    private boolean started;
     private SeekBar volume, brightness;
     private TextView volumeText, brightnessText;
     private ImageView volumeIcon;
@@ -74,6 +77,7 @@ public class MainActivity extends Activity {
         audio = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
         syu = new SyuSound(getApplicationContext(), handler, this::showLevels);
         syu.connect();
+        edge = new EdgeGuard(getApplicationContext());
         store.firstRun(Apps.list(this, Intent.CATEGORY_LAUNCHER));
         store.fillTabs();
         getContentResolver().registerContentObserver(Settings.System.CONTENT_URI, true, systemChange);
@@ -92,6 +96,20 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onStart() {
+        super.onStart();
+        started = true;
+    }
+
+    /** 桌面被全螢幕 App 完全蓋住時，收起擋板，才不會擋到別的 App */
+    @Override
+    protected void onStop() {
+        started = false;
+        edge.hide();
+        super.onStop();
+    }
+
+    @Override
     protected void onResume() {
         super.onResume();
         showLevels();
@@ -100,6 +118,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         syu.close();
+        edge.hide();
         handler.removeCallbacksAndMessages(null);
         getContentResolver().unregisterContentObserver(systemChange);
         super.onDestroy();
@@ -134,6 +153,12 @@ public class MainActivity extends Activity {
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK));
             return;
         }
+        if (windows() && !EdgeGuard.allowed(this) && store.getInt("askedEdge") == 0) {
+            store.setInt("askedEdge", 1); // 只主動問一次，之後可在設定裡開
+            Toast.makeText(this, "請允許「顯示在其他應用程式上層」，視窗邊界才不會被拉動，再按 Home 鍵回來", Toast.LENGTH_LONG).show();
+            Apps.start(this, EdgeGuard.permission(this), null);
+            return;
+        }
         closeReplaced();
         openPane(0);
         // 兩個 App 同時啟動時，第二個可能不會出現，所以錯開
@@ -150,12 +175,17 @@ public class MainActivity extends Activity {
         if (Apps.label(this, app) == null) return;
         Rect r = null;
         if (windows()) {
-            int[] at = new int[2];
-            slot[i].getLocationOnScreen(at);
-            r = new Rect(at[0], at[1], at[0] + slot[i].getWidth(), at[1] + slot[i].getHeight());
+            r = area(slot[i]);
             if (r.isEmpty()) return;
+            if (started) edge.show(EdgeGuard.around(area(slot[0]), area(slot[1]), area(screen).right, guard));
         }
         place(app, r, r != null && !r.equals(placed.get(app)));
+    }
+
+    private static Rect area(View v) {
+        int[] at = new int[2];
+        v.getLocationOnScreen(at);
+        return new Rect(at[0], at[1], at[0] + v.getWidth(), at[1] + v.getHeight());
     }
 
     /**
@@ -182,6 +212,7 @@ public class MainActivity extends Activity {
                     at[0] + screen.getWidth() - screen.getPaddingRight(),
                     at[1] + screen.getHeight() - screen.getPaddingBottom());
         }
+        edge.hide();
         place(app, r, r != null);
     }
 
@@ -309,7 +340,7 @@ public class MainActivity extends Activity {
         frame.addView(root, fill);
 
         // 系統在自由視窗外圍 30dp 內會攔截觸控（用來拖拉大小），按鈕都要離開這個範圍
-        int guard = Math.max(ui.px(12), (int) Math.ceil(getResources().getDisplayMetrics().density * 30) + 4);
+        guard = Math.max(ui.px(12), (int) Math.ceil(getResources().getDisplayMetrics().density * 30) + 4);
 
         float[] ratio = RATIO[store.getInt("ratio") % RATIO.length];
         LinearLayout bar = new LinearLayout(this);
@@ -320,7 +351,7 @@ public class MainActivity extends Activity {
 
         LinearLayout top = new LinearLayout(this);
         top.addView(paneView(0), new LinearLayout.LayoutParams(0, -1, ratio[0]));
-        top.addView(new View(this), ui.lp(12, -1));
+        top.addView(new View(this), new LinearLayout.LayoutParams(guard, -1)); // 兩個視窗的感應區不重疊
         top.addView(paneView(1), new LinearLayout.LayoutParams(0, -1, ratio[1]));
         LinearLayout.LayoutParams t = new LinearLayout.LayoutParams(-1, 0, 1);
         t.topMargin = guard;

@@ -193,6 +193,7 @@ public class PanelActivity extends Activity {
                 () -> open(new Intent(Settings.ACTION_HOME_SETTINGS)));
         row(v, "自由視窗", Apps.windowsReady(this) ? "已啟用" : "未啟用，點此開啟開發人員選項",
                 () -> open(new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)));
+        row(v, "固定視窗邊界", EdgeGuard.allowed(this) ? "已開啟" : "未允許，點此開啟", () -> open(EdgeGuard.permission(this)));
         row(v, "亮度權限", Settings.System.canWrite(this) ? "已允許" : "未允許", () -> open(writeSettings(this)));
         for (Apps.Entry e : Apps.list(this, Intent.CATEGORY_HOME)) {
             row(v, "開啟其他桌面", e.label, () -> open(new Intent(Intent.ACTION_MAIN)
