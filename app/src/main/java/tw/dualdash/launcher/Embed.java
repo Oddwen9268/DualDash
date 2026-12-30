@@ -242,6 +242,12 @@ final class Embed {
         Windows.note("內嵌：" + (slot == 0 ? "左屏" : "右屏") + "已關閉");
     }
 
+    /** 完全停止 App，包含背景播放的音樂 */
+    void stopApp(String pkg) {
+        send(EmbedService.STOP, in -> in.writeString(pkg));
+        Windows.note("內嵌：停止 " + pkg);
+    }
+
     /** 重新使用這一屏 */
     void open(int slot) {
         if (!closed[slot]) return;

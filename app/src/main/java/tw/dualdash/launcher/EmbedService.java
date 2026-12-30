@@ -25,7 +25,7 @@ import java.util.List;
  * 負責建立虛擬螢幕（畫在桌面的框裡）、把 App 搬到上面，以及轉送觸控。只有桌面拿得到這個 Binder。
  */
 public final class EmbedService extends Binder {
-    static final int CREATE = 1, RESIZE = 2, TOUCH = 4, KEY = 5, MOVE = 6, TOP = 7, START = 8, CLOSE = 9;
+    static final int CREATE = 1, RESIZE = 2, TOUCH = 4, KEY = 5, MOVE = 6, TOP = 7, START = 8, CLOSE = 9, STOP = 10;
     /** Shizuku 要求結束服務時使用的固定代碼 */
     private static final int DESTROY = 16777115;
     private static final String SHELL = "com.android.shell";
@@ -95,6 +95,9 @@ public final class EmbedService extends Binder {
                 displays[slot] = null;
                 return 0;
             }
+            case STOP: // 連背景播放一起停止，只有 shell 身分做得到
+                new ProcessBuilder("am", "force-stop", in.readString()).start();
+                return 0;
             case TOUCH: {
                 int slot = in.readInt();
                 inject(MotionEvent.CREATOR.createFromParcel(in), slot);

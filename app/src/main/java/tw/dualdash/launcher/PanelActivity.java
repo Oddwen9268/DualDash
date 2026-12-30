@@ -6,6 +6,8 @@ import android.content.Intent;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.Settings;
 import android.util.DisplayMetrics;
 import android.view.Gravity;
@@ -48,6 +50,7 @@ public class PanelActivity extends Activity {
         super.onResume();
         if (key == null) return;
         if (key.equals("settings")) settings();
+        else if (key.equals("sound")) sound();
         else picker();
     }
 
@@ -142,6 +145,72 @@ public class PanelActivity extends Activity {
         v.addView(g, new LinearLayout.LayoutParams(-1, 0, 1));
     }
 
+    // ---------- 等化器 ----------
+
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private final Runnable applyEq = () -> Eq.apply(getApplicationContext());
+
+    private void sound() {
+        LinearLayout page = page("等化器");
+        boolean on = Eq.on(store);
+        LinearLayout top = new LinearLayout(this);
+        top.setPadding(ui.px(32), 0, ui.px(32), ui.px(12));
+        for (int i = 0; i < Eq.NAMES.length; i++) {
+            int index = i;
+            boolean chosen = on && i == Eq.preset(store);
+            chip(top, Eq.NAMES[i], chosen ? Ui.ACCENT : Ui.BUTTON, chosen ? Ui.PANEL : Ui.TEXT, () -> {
+                store.setInt("eqPreset", index);
+                turn(true);
+            });
+        }
+        chip(top, on ? "關閉" : "開啟", Ui.ACTIVE, Ui.TEXT, () -> turn(!on));
+        page.addView(top, ui.lp(-1, -2));
+
+        EqView curve = new EqView(this, ui, (gains, done) -> {
+            Eq.save(store, gains);
+            handler.removeCallbacks(applyEq);
+            handler.postDelayed(applyEq, done ? 0 : 60);
+        });
+        curve.show(Eq.gains(store), on);
+        LinearLayout.LayoutParams c = new LinearLayout.LayoutParams(-1, 0, 1);
+        c.setMargins(ui.px(32), 0, ui.px(32), 0);
+        page.addView(curve, c);
+
+        LinearLayout foot = new LinearLayout(this);
+        foot.setGravity(Gravity.CENTER_VERTICAL);
+        foot.setPadding(ui.px(32), ui.px(12), ui.px(32), ui.px(24));
+        TextView say = ui.text(Eq.status + (on ? "。原廠等化器請調成平的，兩邊才不會疊加" : "。選一種風格就會開啟"), 21, Ui.MUTED);
+        say.setGravity(Gravity.START);
+        foot.addView(say, new LinearLayout.LayoutParams(0, -2, 3));
+        chip(foot, "還原這組", Ui.BUTTON, Ui.TEXT, () -> {
+            Eq.reset(store);
+            Eq.apply(getApplicationContext());
+            sound();
+        });
+        chip(foot, "原廠等化器", Ui.BUTTON, Ui.TEXT, () -> {
+            Intent i = Apps.equalizer(this, store.get("eq"));
+            if (i != null) open(i);
+            else change("eq");
+        });
+        page.addView(foot, ui.lp(-1, -2));
+    }
+
+    private void turn(boolean on) {
+        store.setInt("eqOn", on ? 1 : 0);
+        Eq.apply(getApplicationContext());
+        sound();
+    }
+
+    private void chip(LinearLayout into, String name, int color, int textColor, Runnable tap) {
+        TextView t = ui.text(name, 24, textColor);
+        t.setBackground(ui.tap(color, 16));
+        t.setOnClickListener(x -> tap.run());
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, ui.px(68), 1);
+        p.leftMargin = ui.px(5);
+        p.rightMargin = ui.px(5);
+        into.addView(t, p);
+    }
+
     // ---------- 設定 ----------
 
     private void settings() {
@@ -202,6 +271,7 @@ public class PanelActivity extends Activity {
                 + "\n方易通音量 " + (SyuSound.reported < 0 ? "未連線，使用 Android 音量" : SyuSound.reported + " / " + SyuSound.MAX)
                 + "\n方易通亮度 " + (SyuSound.reportedBright < 0 ? "未回報" : SyuSound.reportedBright + " / 100")
                 + "\n內建音效 " + (Apps.equalizer(this, null) == null ? "找不到" : "找到")
+                + "\n等化器 " + Eq.status
                 + "\n\n最近的視窗動作\n" + Windows.log(), 22, Ui.MUTED);
         info.setGravity(Gravity.START);
         info.setPadding(0, ui.px(20), 0, 0);

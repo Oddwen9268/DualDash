@@ -116,6 +116,7 @@ public class MainActivity extends Activity {
         if (embedded()) embed.start(paneDpi());
         render();
         bootBrightness();
+        Eq.apply(getApplicationContext());
         handler.postDelayed(() -> { // 開機時稍等系統就緒
             booted = true;
             arrange(true);
@@ -161,6 +162,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        Eq.check(getApplicationContext());
         showLevels();
     }
 
@@ -224,8 +226,16 @@ public class MainActivity extends Activity {
         if (!started) return;
         noteOpened();
         embed.density(paneDpi());
-        if (rightClosed()) embed.close(1);
-        else embed.open(1);
+        if (rightClosed()) {
+            embed.close(1);
+            String right = panes.now[1]; // 剛才還開著的才需要停
+            if (right != null && (right.equals(shown[0]) || right.equals(shown[1]))) {
+                String pkg = ComponentName.unflattenFromString(right).getPackageName();
+                if (panes.now[0] == null || !panes.now[0].startsWith(pkg + "/")) embed.stopApp(pkg);
+            }
+        } else {
+            embed.open(1);
+        }
         for (String old : shown) {
             if (old != null && gone(old)) closing.add(old);
         }
@@ -494,7 +504,7 @@ public class MainActivity extends Activity {
         PaneState p = store.panes();
         return p.now[0] + "\t" + p.now[1] + "\t" + store.getInt("ratio") + "\t" + store.getInt("mode") + "\t"
                 + (embedded() ? Embed.status : "") + "\t"
-                + store.list("dock") + store.list("tabs0") + store.list("tabs1") + removing;
+                + store.list("dock") + store.list("tabs0") + store.list("tabs1") + removing + Eq.on(store);
     }
 
     private void render() {
@@ -784,7 +794,8 @@ public class MainActivity extends Activity {
         if (count < Store.DOCK_MAX) {
             dockButton(v, getDrawable(R.drawable.ic_add), "新增", Ui.PANEL, () -> pick("dock"), () -> pick("dock"));
         }
-        dockButton(v, getDrawable(R.drawable.ic_eq), "音效", Ui.PANEL, this::openEqualizer, () -> pick("eq"));
+        dockButton(v, getDrawable(R.drawable.ic_eq), "音效", Eq.on(store) ? Ui.ACTIVE : Ui.PANEL,
+                () -> pick("sound"), this::openEqualizer);
 
         volumeIcon = ui.iconButton(R.drawable.ic_volume, "靜音", 56, 56);
         volumeIcon.setOnClickListener(x -> {
