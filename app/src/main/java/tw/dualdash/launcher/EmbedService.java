@@ -25,7 +25,7 @@ import java.util.List;
  * 負責建立虛擬螢幕（畫在桌面的框裡）、把 App 搬到上面，以及轉送觸控。只有桌面拿得到這個 Binder。
  */
 public final class EmbedService extends Binder {
-    static final int CREATE = 1, RESIZE = 2, TOUCH = 4, KEY = 5, MOVE = 6, TOP = 7, START = 8;
+    static final int CREATE = 1, RESIZE = 2, TOUCH = 4, KEY = 5, MOVE = 6, TOP = 7, START = 8, CLOSE = 9;
     /** Shizuku 要求結束服務時使用的固定代碼 */
     private static final int DESTROY = 16777115;
     private static final String SHELL = "com.android.shell";
@@ -87,6 +87,12 @@ public final class EmbedService extends Binder {
             case RESIZE: {
                 int slot = in.readInt();
                 if (displays[slot] != null) displays[slot].resize(in.readInt(), in.readInt(), in.readInt());
+                return 0;
+            }
+            case CLOSE: { // 螢幕消失時，裡面的 App 會一起關閉
+                int slot = in.readInt();
+                if (displays[slot] != null) displays[slot].release();
+                displays[slot] = null;
                 return 0;
             }
             case TOUCH: {

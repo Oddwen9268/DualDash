@@ -30,6 +30,8 @@ final class Embed {
     private final SurfaceTexture[] texture = new SurfaceTexture[2];
     private final Surface[] surface = new Surface[2];
     private final int[] width = new int[2], height = new int[2], display = {-1, -1};
+    /** 目前不使用的屏，不建立螢幕 */
+    private final boolean[] closed = new boolean[2];
     private IBinder service;
     private boolean listening, bound;
     private int dpi;
@@ -214,7 +216,7 @@ final class Embed {
     }
 
     private void show(int slot) {
-        if (!connected() || surface[slot] == null || width[slot] <= 0) return;
+        if (closed[slot] || !connected() || surface[slot] == null || width[slot] <= 0) return;
         try {
             display[slot] = call(EmbedService.CREATE, in -> {
                 in.writeInt(slot);
@@ -228,6 +230,23 @@ final class Embed {
             display[slot] = -1;
             say("無法建立畫面：" + e.getMessage());
         }
+    }
+
+    /** 收起這一屏並關閉裡面的 App，不再佔用效能 */
+    void close(int slot) {
+        if (closed[slot]) return;
+        closed[slot] = true;
+        if (display(slot) < 0) return;
+        quiet(EmbedService.CLOSE, in -> in.writeInt(slot));
+        display[slot] = -1;
+        Windows.note("內嵌：" + (slot == 0 ? "左屏" : "右屏") + "已關閉");
+    }
+
+    /** 重新使用這一屏 */
+    void open(int slot) {
+        if (!closed[slot]) return;
+        closed[slot] = false;
+        show(slot);
     }
 
     private void resize(int slot) {

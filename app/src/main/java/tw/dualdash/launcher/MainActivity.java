@@ -193,6 +193,11 @@ public class MainActivity extends Activity {
         return RATIO[store.getInt("ratio") % RATIO.length][1] == 0;
     }
 
+    /** 只看左屏時連右屏的 App 也關掉；使用者選擇不關舊 App 時只收起來 */
+    private boolean rightClosed() {
+        return solo() && store.getInt("keepOld") == 0;
+    }
+
     private boolean windows() {
         return mode() == Store.MODE_WINDOW && Apps.windowsReady(this);
     }
@@ -219,10 +224,13 @@ public class MainActivity extends Activity {
         if (!started) return;
         noteOpened();
         embed.density(paneDpi());
+        if (rightClosed()) embed.close(1);
+        else embed.open(1);
         for (String old : shown) {
             if (old != null && gone(old)) closing.add(old);
         }
         closing.removeIf(app -> !gone(app));
+        if (rightClosed()) shown[1] = null;
         next[0] = shown[0];
         next[1] = shown[1];
         boolean both = true;
@@ -299,6 +307,10 @@ public class MainActivity extends Activity {
         if (at[0].isEmpty() || (!solo && at[1].isEmpty())) return;
         if (solo) {
             at[1] = new Rect(at[0].right, at[0].top, at[0].right, at[0].bottom);
+            if (rightClosed() && shown[1] != null) {
+                closing.add(shown[1]);
+                shown[1] = null;
+            }
             shownAt[1] = null; // 右屏再出現時要重新放到前面
         }
         for (String old : shown) {
@@ -439,7 +451,7 @@ public class MainActivity extends Activity {
     }
 
     private boolean gone(String app) {
-        return app != null && !app.equals(panes.now[0]) && !app.equals(panes.now[1]);
+        return app != null && !app.equals(panes.now[0]) && (rightClosed() || !app.equals(panes.now[1]));
     }
 
     /** 只會關掉已停在背景的程序；正在播音樂或導航中的 App 系統不會關 */
