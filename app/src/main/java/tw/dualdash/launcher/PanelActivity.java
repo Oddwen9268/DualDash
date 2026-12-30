@@ -1,7 +1,6 @@
 package tw.dualdash.launcher;
 
 import android.app.Activity;
-import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
@@ -24,6 +23,8 @@ import java.util.List;
 public class PanelActivity extends Activity {
     private static final String[] MODES = {"雙視窗（建議）", "系統分割畫面（實驗）", "單一全螢幕", "內嵌視窗（需要 Shizuku）"};
     private static final String[] SCALES = {"100%", "85%（顯示較多內容）", "70%（顯示最多內容）"};
+    /** 開機亮度的選項；-1 為不調整。設定值是這裡的位置，0 為預設 */
+    static final int[] BOOT_BRIGHT = {100, 80, 60, 40, -1};
     private Ui ui;
     private Store store;
     private String key;
@@ -175,17 +176,23 @@ public class PanelActivity extends Activity {
             store.setInt("keepOld", keep ? 0 : 1);
             settings();
         });
-        row(v, "設為預設桌面", Apps.isDefaultHome(this) ? "已設定" : "尚未設定",
-                () -> open(new Intent(Settings.ACTION_HOME_SETTINGS)));
-        row(v, "自由視窗", Apps.windowsReady(this) ? "已啟用" : "未啟用，點此開啟開發人員選項",
-                () -> open(new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)));
-        row(v, "固定視窗邊界", EdgeGuard.allowed(this) ? "已開啟" : "未允許，點此開啟", () -> open(EdgeGuard.permission(this)));
-        row(v, "亮度權限", Settings.System.canWrite(this) ? "已允許" : "未允許", () -> open(writeSettings(this)));
-        for (Apps.Entry e : Apps.list(this, Intent.CATEGORY_HOME)) {
-            row(v, "開啟其他桌面", e.label, () -> open(new Intent(Intent.ACTION_MAIN)
-                    .addCategory(Intent.CATEGORY_HOME).setComponent(ComponentName.unflattenFromString(e.id))
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)));
+        int boot = store.getInt("bootBright") % BOOT_BRIGHT.length;
+        row(v, "開機時的亮度", BOOT_BRIGHT[boot] < 0 ? "不調整" : BOOT_BRIGHT[boot] + "%", () -> {
+            store.setInt("bootBright", (boot + 1) % BOOT_BRIGHT.length);
+            settings();
+        });
+        row(v, "預設桌面（換回原廠也在這裡）", Apps.isDefaultHome(this) ? "目前是雙屏桌面" : "尚未設為雙屏桌面",
+                () -> {
+                    Intent home = new Intent(Settings.ACTION_HOME_SETTINGS);
+                    boolean has = getPackageManager().resolveActivity(home, 0) != null;
+                    open(has ? home : new Intent(Settings.ACTION_SETTINGS)); // 沒有專屬頁時，至少能進系統設定
+                });
+        if (mode == Store.MODE_WINDOW) { // 只有「雙視窗」模式用得到
+            row(v, "自由視窗", Apps.windowsReady(this) ? "已啟用" : "未啟用，點此開啟開發人員選項",
+                    () -> open(new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)));
+            row(v, "固定視窗邊界", EdgeGuard.allowed(this) ? "已開啟" : "未允許，點此開啟", () -> open(EdgeGuard.permission(this)));
         }
+        if (!Settings.System.canWrite(this)) row(v, "亮度權限", "未允許，點此開啟", () -> open(writeSettings(this)));
 
         DisplayMetrics m = new DisplayMetrics();
         getWindowManager().getDefaultDisplay().getRealMetrics(m);
@@ -193,6 +200,7 @@ public class PanelActivity extends Activity {
                 + "\nAndroid " + Build.VERSION.RELEASE + "，型號 " + Build.MODEL
                 + "\n韌體 " + Build.DISPLAY
                 + "\n方易通音量 " + (SyuSound.reported < 0 ? "未連線，使用 Android 音量" : SyuSound.reported + " / " + SyuSound.MAX)
+                + "\n方易通亮度 " + (SyuSound.reportedBright < 0 ? "未回報" : SyuSound.reportedBright + " / 100")
                 + "\n內建音效 " + (Apps.equalizer(this, null) == null ? "找不到" : "找到")
                 + "\n\n最近的視窗動作\n" + Windows.log(), 22, Ui.MUTED);
         info.setGravity(Gravity.START);

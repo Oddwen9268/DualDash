@@ -18,6 +18,7 @@
         </intent>
         <package android:name="com.syu.eq" />
         <package android:name="com.syu.ms" />
+        <package android:name="com.syu.settings" />
         <package android:name="moe.shizuku.privileged.api" />
     </queries>
 

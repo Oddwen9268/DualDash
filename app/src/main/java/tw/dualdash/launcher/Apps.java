@@ -137,6 +137,17 @@ final class Apps {
         return r != null && r.activityInfo.packageName.equals(c.getPackageName());
     }
 
+    /** 原廠車機設定；沒有時改開 Android 設定 */
+    static Intent carSettings(Context c) {
+        Intent i = c.getPackageManager().getLaunchIntentForPackage("com.syu.settings");
+        if (i == null) {
+            ComponentName syu = new ComponentName("com.syu.settings", "com.syu.settings.MainActivity");
+            i = label(c, syu.flattenToString()) == null ? new Intent(Settings.ACTION_SETTINGS)
+                    : new Intent(Intent.ACTION_MAIN).setComponent(syu);
+        }
+        return i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+    }
+
     /** 方易通內建音效；使用者自行指定的優先。 */
     static Intent equalizer(Context c, String chosen) {
         if (label(c, chosen) != null) return intent(chosen);

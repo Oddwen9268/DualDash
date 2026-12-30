@@ -24,6 +24,7 @@ import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.PopupWindow;
 import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -33,7 +34,10 @@ import java.util.Set;
 
 /** 桌面本體：上方左右兩屏，下方功能列。 */
 public class MainActivity extends Activity {
-    private static final float[][] RATIO = {{5, 5}, {6, 4}, {7, 3}, {3, 7}, {4, 6}};
+    /** 設定值是這裡的位置，只能往後加；{10, 0} 為只顯示左屏 */
+    private static final float[][] RATIO = {{5, 5}, {6, 4}, {7, 3}, {3, 7}, {4, 6}, {10, 0}};
+    /** 比例清單由上到下的順序 */
+    private static final int[] RATIO_MENU = {5, 2, 1, 0, 4, 3};
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable settle = () -> arrange(false);
@@ -68,6 +72,10 @@ public class MainActivity extends Activity {
     private final LinearLayout[] hint = new LinearLayout[2];
     private boolean builtEmbed;
     private int guard;
+    private View gap;
+    private PopupWindow menu;
+    /** 使用者動過亮度滑桿後，就不再套用開機亮度 */
+    private boolean dimmed;
     private boolean started;
     private SeekBar volume, brightness;
     private TextView volumeText, brightnessText;
@@ -107,6 +115,7 @@ public class MainActivity extends Activity {
         }
         if (embedded()) embed.start(paneDpi());
         render();
+        bootBrightness();
         handler.postDelayed(() -> { // 開機時稍等系統就緒
             booted = true;
             arrange(true);
@@ -145,6 +154,7 @@ public class MainActivity extends Activity {
     protected void onStop() {
         started = false;
         edge.hide();
+        closeMenu();
         super.onStop();
     }
 
@@ -169,13 +179,18 @@ public class MainActivity extends Activity {
     public void onBackPressed() {
         // 桌面不因返回鍵關閉；內嵌視窗時，返回鍵送給最後碰過的那一屏
         if (!embedded()) return;
-        embed.key(lastPane, KeyEvent.KEYCODE_BACK);
+        embed.key(solo() ? 0 : lastPane, KeyEvent.KEYCODE_BACK);
         handler.removeCallbacks(settle);
         handler.postDelayed(settle, 700); // App 若因此關閉，再把它開回來
     }
 
     private int mode() {
         return store.getInt("mode");
+    }
+
+    /** 100%：只顯示左屏，右屏收起來 */
+    private boolean solo() {
+        return RATIO[store.getInt("ratio") % RATIO.length][1] == 0;
     }
 
     private boolean windows() {
@@ -211,7 +226,7 @@ public class MainActivity extends Activity {
         next[0] = shown[0];
         next[1] = shown[1];
         boolean both = true;
-        for (int i = 0; i < 2; i++) both &= fill(i);
+        for (int i = 0; i < (solo() ? 1 : 2); i++) both &= fill(i);
         shown[0] = next[0];
         shown[1] = next[1];
         if (both) expanded = null;
@@ -279,8 +294,13 @@ public class MainActivity extends Activity {
         covered |= coveredLater;
         coveredLater = false;
         noteOpened();
+        boolean solo = solo();
         Rect[] at = {area(slot[0]), area(slot[1])};
-        if (at[0].isEmpty() || at[1].isEmpty()) return;
+        if (at[0].isEmpty() || (!solo && at[1].isEmpty())) return;
+        if (solo) {
+            at[1] = new Rect(at[0].right, at[0].top, at[0].right, at[0].bottom);
+            shownAt[1] = null; // 右屏再出現時要重新放到前面
+        }
         for (String old : shown) {
             if (old != null && gone(old)) closing.add(old);
         }
@@ -298,11 +318,15 @@ public class MainActivity extends Activity {
         expanded = null;
         // 按返回離開全螢幕時，App 可能已經結束，要重新確認它的視窗
         if (big != null && !all) win.forget(big);
-        placePane(0, at[0], all, big, () -> placePane(1, at[1], all, big, () -> {
+        Runnable done = () -> {
             if (closing.isEmpty()) return;
             handler.removeCallbacks(closeReplaced);
             handler.postDelayed(closeReplaced, 2500);
-        }));
+        };
+        placePane(0, at[0], all, big, () -> {
+            if (solo) done.run();
+            else placePane(1, at[1], all, big, done);
+        });
     }
 
     private void placePane(int i, Rect r, boolean all, String big, Runnable done) {
@@ -475,13 +499,15 @@ public class MainActivity extends Activity {
         LinearLayout bar = new LinearLayout(this);
         bar.addView(tabs(0), new LinearLayout.LayoutParams(0, -1, 1));
         bar.addView(tools(ratio), ui.lp(-2, -1));
-        bar.addView(tabs(1), new LinearLayout.LayoutParams(0, -1, 1));
+        if (ratio[1] > 0) bar.addView(tabs(1), new LinearLayout.LayoutParams(0, -1, 1));
         root.addView(bar, 0, ui.lp(-1, 56));
 
         for (int i = 0; i < 2; i++) {
             slot[i].setLayoutParams(new LinearLayout.LayoutParams(0, -1, ratio[i]));
+            slot[i].setVisibility(ratio[i] > 0 ? View.VISIBLE : View.GONE);
             updateHint(i);
         }
+        gap.setVisibility(ratio[1] > 0 ? View.VISIBLE : View.GONE);
 
         LinearLayout.LayoutParams d = ui.lp(-1, 116);
         d.topMargin = guard;
@@ -514,7 +540,8 @@ public class MainActivity extends Activity {
 
         LinearLayout top = new LinearLayout(this);
         top.addView(paneView(0), new LinearLayout.LayoutParams(0, -1, 1));
-        top.addView(new View(this), new LinearLayout.LayoutParams(guard, -1)); // 兩個視窗的感應區不重疊
+        gap = new View(this);
+        top.addView(gap, new LinearLayout.LayoutParams(guard, -1)); // 兩個視窗的感應區不重疊
         top.addView(paneView(1), new LinearLayout.LayoutParams(0, -1, 1));
         LinearLayout.LayoutParams t = new LinearLayout.LayoutParams(-1, 0, 1);
         t.topMargin = guard;
@@ -631,15 +658,10 @@ public class MainActivity extends Activity {
         scroll.setHorizontalScrollBarEnabled(false);
         scroll.addView(v);
         row.addView(scroll, new LinearLayout.LayoutParams(0, -1, 1));
-        View full = ui.iconButton(R.drawable.ic_full, i == 0 ? "左屏 App 全螢幕" : "右屏 App 全螢幕", 56, 56);
-        full.setOnClickListener(x -> openFull(panes.now[i]));
-        LinearLayout.LayoutParams f = ui.lp(56, 56);
-        f.leftMargin = ui.px(6);
-        row.addView(full, f);
         return row;
     }
 
-    /** 上方中間：左右對調、比例、設定 */
+    /** 上方中間：左右對調、比例、桌面設定、車機設定 */
     private View tools(float[] ratio) {
         LinearLayout v = new LinearLayout(this);
         v.setPadding(ui.px(14), 0, ui.px(20), 0);
@@ -650,27 +672,81 @@ public class MainActivity extends Activity {
             store.save(panes);
             arrange(false);
         });
-        TextView size = ui.text((int) ratio[0] + ":" + (int) ratio[1], 22, Ui.TEXT);
+        TextView size = ui.text(ratioName(ratio), 22, Ui.TEXT);
         size.setBackground(ui.tap(Ui.BUTTON, 14));
         size.setContentDescription("切換左右比例");
         size.setOnClickListener(x -> {
-            store.setInt("ratio", (store.getInt("ratio") + 1) % RATIO.length);
-            arrange(false);
-        });
-        size.setOnLongClickListener(x -> {
-            store.setInt("ratio", 0);
-            arrange(false);
-            return true;
+            // 自由視窗會蓋住桌面的清單，那個模式維持點一下換下一個
+            if (embedded()) openRatioMenu(size);
+            else setRatio((store.getInt("ratio") + 1) % RATIO.length);
         });
         View settings = ui.iconButton(R.drawable.ic_settings, "桌面設定", 64, 56);
         settings.setOnClickListener(x -> pick("settings"));
 
-        for (View b : new View[] {swap, size, settings}) {
+        View car = ui.iconButton(R.drawable.ic_gear, "車機設定", 64, 56);
+        car.setOnClickListener(x -> Apps.start(this, Apps.carSettings(this), null));
+
+        for (View b : new View[] {swap, size, settings, car}) {
             LinearLayout.LayoutParams p = ui.lp(64, 56);
             p.leftMargin = ui.px(6);
             v.addView(b, p);
         }
         return v;
+    }
+
+    private static String ratioName(float[] r) {
+        return r[1] == 0 ? "100%" : (int) r[0] + ":" + (int) r[1];
+    }
+
+    private void setRatio(int index) {
+        store.setInt("ratio", index);
+        arrange(false);
+    }
+
+    private void closeMenu() {
+        if (menu != null) menu.dismiss();
+        menu = null;
+    }
+
+    /** 比例清單：每一列左邊是示意圖，右邊是名稱 */
+    private void openRatioMenu(View under) {
+        closeMenu();
+        int now = store.getInt("ratio") % RATIO.length;
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        list.setPadding(ui.px(10), ui.px(10), ui.px(10), ui.px(10));
+        for (int index : RATIO_MENU) {
+            float[] r = RATIO[index];
+            LinearLayout line = new LinearLayout(this);
+            line.setGravity(Gravity.CENTER_VERTICAL);
+            line.setPadding(ui.px(18), 0, ui.px(18), 0);
+            line.setBackground(ui.tap(index == now ? Ui.ACTIVE : Ui.BUTTON, 14));
+            LinearLayout sketch = new LinearLayout(this);
+            for (int i = 0; i < 2; i++) {
+                if (r[i] == 0) continue;
+                View part = new View(this);
+                part.setBackground(ui.box(i == 0 ? Ui.ACCENT : Ui.MUTED, 4));
+                LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, -1, r[i]);
+                if (i == 1) p.leftMargin = ui.px(4);
+                sketch.addView(part, p);
+            }
+            line.addView(sketch, ui.lp(72, 34));
+            TextView name = ui.text(r[1] == 0 ? "100%　只看左屏" : ratioName(r), 24, Ui.TEXT);
+            name.setGravity(Gravity.START);
+            name.setPadding(ui.px(20), 0, 0, 0);
+            line.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
+            line.setOnClickListener(x -> {
+                closeMenu();
+                setRatio(index);
+            });
+            LinearLayout.LayoutParams p = ui.lp(-1, 68);
+            p.bottomMargin = ui.px(6);
+            list.addView(line, p);
+        }
+        menu = new PopupWindow(list, ui.px(300), -2, true); // 點旁邊或按返回會關閉
+        menu.setBackgroundDrawable(ui.box(Ui.PANEL, 20));
+        menu.setElevation(ui.px(16));
+        menu.showAsDropDown(under, 0, ui.px(8));
     }
 
     private View dock() {
@@ -685,7 +761,7 @@ public class MainActivity extends Activity {
             String name = Apps.label(this, app);
             if (name == null) continue; // 已解除安裝，或開機時儲存空間還沒就緒
             count++;
-            boolean active = app.equals(panes.now[0]) || app.equals(panes.now[1]);
+            boolean active = app.equals(panes.now[0]) || (!solo() && app.equals(panes.now[1]));
             if (("dock|" + app).equals(removing)) {
                 dockButton(v, getDrawable(R.drawable.ic_remove), "移除", Ui.DANGER, () -> tapDock(app), () -> {});
             } else {
@@ -721,7 +797,10 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams s = ui.lp(32, 32);
         s.leftMargin = ui.px(16);
         v.addView(sun, s);
-        brightness = slider(v, "亮度", 10, 100, this::setBrightness);
+        brightness = slider(v, "亮度", 10, 100, percent -> {
+            dimmed = true;
+            setBrightness(percent);
+        });
         brightnessText = ui.text("", 24, Ui.TEXT);
         v.addView(brightnessText, ui.lp(68, -2));
         return v;
@@ -782,7 +861,28 @@ public class MainActivity extends Activity {
         volumeText.setText(String.valueOf(value));
     }
 
+    /** 每次開機套用一次。主機服務可能晚一點才就緒或自己改回去，所以分幾次送 */
+    private void bootBrightness() {
+        int boot = Settings.Global.getInt(getContentResolver(), Settings.Global.BOOT_COUNT, 0);
+        if (boot != 0 && boot == store.getInt("lastBoot")) return; // 只是桌面重新啟動
+        store.setInt("lastBoot", boot);
+        int percent = PanelActivity.BOOT_BRIGHT[store.getInt("bootBright") % PanelActivity.BOOT_BRIGHT.length];
+        if (percent < 0) return;
+        for (int wait : new int[] {2000, 6000, 15000}) {
+            handler.postDelayed(() -> {
+                if (dimmed || (!syu.canDim() && !Settings.System.canWrite(this))) return;
+                setBrightness(percent);
+                showLevels();
+            }, wait);
+        }
+    }
+
     private void setBrightness(int percent) {
+        if (syu.canDim()) { // 方易通的背光由主機服務控制，Android 的亮度值不一定有作用
+            syu.setBright(percent);
+            brightnessText.setText(percent + "%");
+            if (!Settings.System.canWrite(this)) return;
+        }
         if (!Settings.System.canWrite(this)) {
             if (brightness.isEnabled()) {
                 brightness.setEnabled(false); // 避免拖動時重複跳出授權頁
@@ -806,7 +906,8 @@ public class MainActivity extends Activity {
         if (!volume.isPressed()) volume.setProgress(v);
         volumeText.setText(String.valueOf(v));
         volumeIcon.setImageResource(v == 0 ? R.drawable.ic_mute : R.drawable.ic_volume);
-        int b = Math.round(Settings.System.getInt(getContentResolver(),
+        int b = syu.bright();
+        if (b < 0) b = Math.round(Settings.System.getInt(getContentResolver(),
                 Settings.System.SCREEN_BRIGHTNESS, 255) * 100 / 255f);
         brightness.setEnabled(true);
         if (!brightness.isPressed()) brightness.setProgress(b);
